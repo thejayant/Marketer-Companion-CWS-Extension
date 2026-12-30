@@ -116,8 +116,8 @@ Full policy in `privacy.html`.
 
 - `SUBMISSION.md` — Chrome Web Store checklist and dashboard answers
 - `DIRECT-GOOGLE-APIS.md` — Ads and Merchant API setup and implementation notes
-- `CHANGELOG-0.8.5.txt` — current release notes
-- `STORE-LISTING-0.8.5.txt` — store listing copy
+- `CHANGELOG-0.8.6.txt` — current release notes
+- `STORE-LISTING-0.8.6.txt` — store listing copy
 
 
 ---

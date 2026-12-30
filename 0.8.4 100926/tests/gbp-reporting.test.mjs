@@ -81,7 +81,8 @@ test('the location picker, charted metric, comparison columns and session restor
   assert.ok(!/id="gbpLocations"[^>]*multiple/.test(source),'locations must not use a Ctrl/Command multi-select');
   assert.ok(source.includes('data-gbp-location='),'locations must render individual checkboxes');
   assert.ok(source.includes('data-gbp-deselect='),'selected locations must be removable from the chip list');
-  assert.ok(/const on=state\.chart===metric/.test(source)&&/aria-pressed="\$\{on\}"/.test(source),'KPI tiles must expose their charted state');
+  const kit=fs.readFileSync(new URL('../report-kit.js',import.meta.url),'utf8');
+  assert.ok(source.includes('kit.render(')&&/data-rk-metric="[^"]*" aria-pressed="\$\{on\}"/.test(kit),'KPI tiles must expose their charted state');
   assert.ok(source.includes('data-gbp-report=')&&source.includes('role="tablist"'),'reports must be a visible rail, not a hidden select');
   assert.ok(source.includes('gbp-coverage')&&source.includes('is-partial'),'coverage must be stated before the numbers');
   assert.ok(source.includes("matchMedia('(prefers-reduced-motion: reduce)')"),'motion must honour reduced-motion');

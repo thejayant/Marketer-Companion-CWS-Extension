@@ -1,4 +1,4 @@
-MARKETER COMPANION 0.8.5 — CHROME WEB STORE LISTING COPY
+MARKETER COMPANION 0.8.6 — CHROME WEB STORE LISTING COPY
 =========================================================
 
 Paste each block into the matching field in the Developer Dashboard.
@@ -74,7 +74,8 @@ WHAT IT REPORTS
 • Merchant Center — product performance and status, price competitiveness,
   price insights, best sellers and competitive visibility.
 
-• CallRail — call volume, call sources, individual records and transcripts.
+• CallRail — call volume, call sources, individual records and transcripts, and
+  call recordings you can play without leaving the report.
 
 • On-page audit — title, meta description, headings, links and images for the
   page you are looking at. No API and no sign-in needed.

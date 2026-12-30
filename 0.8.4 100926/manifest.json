@@ -3,7 +3,7 @@
   "manifest_version": 3,
   "name": "Marketer Companion — SEO & Marketing Toolkit",
   "short_name": "Mkt Toolkit",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "description": "See how the sites and business listings you own are performing, and audit the SEO and structured data of the page you are on.",
   "action": {
     "default_title": "Marketer Companion",
@@ -20,7 +20,8 @@
     "storage",
     "activeTab",
     "scripting",
-    "sidePanel"
+    "sidePanel",
+    "offscreen"
   ],
   "host_permissions": [
     "https://oauth2.googleapis.com/*",
@@ -57,7 +58,7 @@
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:;"
   },
-  "version_name": "0.8.5 - 151126",
+  "version_name": "0.8.6 - 311226",
   "side_panel": {
     "default_path": "panel.html"
   },

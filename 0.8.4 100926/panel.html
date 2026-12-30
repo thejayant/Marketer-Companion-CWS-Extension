@@ -10,7 +10,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" id="webFont" />
   <style>
     /* === iOS Fluid Glass — Emerald Soft === */
     * { box-sizing: border-box; }
@@ -5848,7 +5848,7 @@ html[data-mode="popup"] #panelAnalytics .ga-picker-shell .picker-menu{
   text-overflow:ellipsis;
   white-space:nowrap;
   color:rgba(223,240,230,0.58);
-  font:600 10px/1 var(--font-ui);
+  font:600 10px/1.35 var(--font-ui);
   letter-spacing:0;
 }
 .logo-credit strong{
@@ -5920,17 +5920,6 @@ html[data-mode="popup"] #panelAnalytics .ga-picker-shell .picker-menu{
 }
 .settings-card.is-connected .account-block p{
   display:none;
-}
-#panelSettings #crStatus{
-  position:absolute !important;
-  width:1px !important;
-  height:1px !important;
-  padding:0 !important;
-  margin:-1px !important;
-  overflow:hidden !important;
-  clip:rect(0 0 0 0) !important;
-  white-space:nowrap !important;
-  border:0 !important;
 }
 #panelSettings #crApiKey{
   margin-top:0;
@@ -6358,7 +6347,7 @@ html[data-mode="panel"]{
   --ios-red:#ff453a;
   --ios-radius:18px;
   --ios-radius-sm:12px;
-  --font-ui:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",Arial,sans-serif;
+  --font-ui:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Segoe UI","Helvetica Neue",Arial,sans-serif;
   --green:var(--ios-green);
   --text:var(--ios-label);
   --text-2:var(--ios-label-2);
@@ -8212,10 +8201,14 @@ html[data-mode="panel"] .sidebar.has-more-start.has-more-end{
   -webkit-mask-image:linear-gradient(to right,transparent 0,#000 28px,#000 calc(100% - 28px),transparent 100%);
   mask-image:linear-gradient(to right,transparent 0,#000 28px,#000 calc(100% - 28px),transparent 100%);
 }
+
+/* Every section, Settings included, fits the popup's 600px without scrolling. */
+html[data-mode="popup"] .sidebar .nav{ gap:2px !important; }
 </style>
 <link rel="stylesheet" href="ads-reporting.css">
 <link rel="stylesheet" href="gbp-reporting.css">
 <link rel="stylesheet" href="report-results.css">
+<link rel="stylesheet" href="workspace.css">
 </head>
 <body>
 <div class="fx-blobs" aria-hidden="true"></div>
@@ -8256,7 +8249,7 @@ html[data-mode="panel"] .sidebar.has-more-start.has-more-end{
           <rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M15 4v16"></path>
         </svg>
       </button>
-      <span id="version">0.6.0 · 26042026</span>
+      <span id="version"></span>
     </div>
   </div>
 
@@ -8396,159 +8389,84 @@ html[data-mode="panel"] .sidebar.has-more-start.has-more-end{
           <button id="googleSwitchTipAction" type="button">Switch account</button>
           <button id="googleSwitchTipDismiss" class="account-switch-tip__dismiss" type="button" aria-label="Dismiss account tip">×</button>
         </div>
-        <section id="scContext" class="context-shell glass inner-stroke">
-          <div class="panel-top">
-            <div>
-              <span class="eyebrow">Search Console Context</span>
-              <h3>URL &amp; Property</h3>
-              <p>Configure your active Search Console context.</p>
+        <!-- Property and URL, shared by Search Console and Indexing. setPanelContext()
+             moves this into the open panel's bar. -->
+        <div id="scContext" class="ws-context hidden">
+          <label class="ws-pill is-wide" id="inspectUrlPill">
+            <span>Page</span>
+            <input id="inspectUrl" type="text" placeholder="https://example.com/page" />
+            <button id="useActiveUrl" class="ws-icon ws-icon--in" type="button" title="Use the page in the active tab" aria-label="Use the page in the active tab">Use tab</button>
+          </label>
+          <div class="ws-pill is-wide property-shell">
+            <button id="sitePickerToggle" class="picker-toggle" type="button" aria-expanded="false" title="Search Console property">
+              <b>Property</b><span id="sitePickerLabel">Select property</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+            </button>
+            <div id="sitePickerMenu" class="picker-menu hidden">
+              <input id="sitePickerSearch" class="picker-search" type="text" placeholder="Filter properties" />
+              <div id="sitePickerList" class="picker-list"></div>
             </div>
-            <div class="context-actions">
-          <button id="useActiveUrl" class="btn-top" title="Use active browser tab URL">Use Tab</button>
-              <button id="refreshSites" class="btn-top btn-icon" title="Reload properties" aria-label="Reload properties">
-                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
-                  <path d="M21 3v6h-6"></path>
-                </svg>
-              </button>
-            </div>
+            <select id="sites" class="visually-hidden" tabindex="-1" aria-hidden="true"></select>
           </div>
-          <div class="context-grid">
-            <label class="field-shell">
-              <span>Page URL</span>
-              <input id="inspectUrl" placeholder="https://example.com/page" />
-            </label>
-            <label class="field-shell property-shell">
-              <span>Search Console Property</span>
-              <button id="sitePickerToggle" class="picker-toggle" type="button" aria-expanded="false">
-              <span id="sitePickerLabel">Select property</span>
-                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M6 9l6 6 6-6"></path>
-                </svg>
-              </button>
-              <div id="sitePickerMenu" class="picker-menu hidden">
-                <input id="sitePickerSearch" class="picker-search" type="text" placeholder="Filter properties" />
-                <div id="sitePickerList" class="picker-list"></div>
-              </div>
-              <select id="sites" class="visually-hidden" tabindex="-1" aria-hidden="true"></select>
-            </label>
-          </div>
-          <div class="context-meta">
-            <div id="propertyMatch" class="context-note">
-              <strong>Match</strong>
-              Enter a URL.
-            </div>
-            <div id="propertyPermission" class="context-badge">Permission: -</div>
-          </div>
-          <div id="sitesCacheStatus" class="subtle-note cache-note hidden"></div>
-        </section>
+        </div>
         <!-- Indexing -->
-        <div id="panelIndex" class="section panel-shell hidden">
-          <div class="panel-top">
-            <div>
-              <span class="eyebrow">Indexing</span>
-              <h3>Inspect</h3>
-              <p>Selected URL.</p>
-            </div>
-            <div class="context-actions">
-              <button id="openGSC" class="btn-top btn-quiet" type="button">Open GSC<svg class="btn-ext" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"></path><path d="M9 7h8v8"></path></svg></button>
-              <button id="inspect" class="btn-top btn-run" type="button">Run</button>
-            </div>
+        <div id="panelIndex" class="section panel-shell ws-panel hidden">
+          <header class="ws-head">
+            <h3>Indexing</h3>
+            <div class="ws-meta"><span id="sitesCacheStatus" class="cache-note hidden"></span></div>
+            <div class="ws-actions"><button id="openGSC" class="ws-icon" type="button" title="Open this URL in Search Console" aria-label="Open this URL in Search Console"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"></path><path d="M9 7h8v8"></path></svg>Search Console</button></div>
+          </header>
+          <div class="ws-bar" role="group" aria-label="Indexing settings">
+            <button id="inspect" class="ws-run" type="button">Inspect</button>
           </div>
+          <div class="ws-line" id="scMatchLine"><span id="propertyMatch"><strong>Match</strong>Enter a URL.</span><span id="propertyPermission">Permission: -</span></div>
           <div id="indexResult" class="result panel-result"></div>
         </div>
 
         <!-- Analytics -->
-<!-- Analytics -->
-<section id="panelAnalytics" class="section panel-shell hidden">
-  <div class="panel-top">
-    <div>
-      <span class="eyebrow">Analytics</span>
-      <h3>GA4</h3>
-      <p>Property data.</p>
-    </div>
-    <div class="context-actions">
-      <button id="gaExport" class="btn-top btn-quiet" type="button" title="Export the visible table as CSV">Export</button>
-      <button id="gaRefreshData" class="btn-top btn-icon" type="button" title="Force refresh" aria-label="Force refresh">
-                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path>
-                </svg>
-      </button>
-      <button id="gaLoad" class="btn-top btn-run" type="button">Run</button>
-    </div>
-  </div>
-  <div class="card ana-card">
-    <div class="ana-grid">
-      <!-- Row 1: GA4 Property (full width) -->
-      <div class="cell span-2 property-shell ga-prop-shell">
-        <div class="field-head">
-          <label>GA4 Property</label>
-          <button id="gaRefreshProps" class="btn-top btn-icon" type="button" title="Refresh GA4 properties" aria-label="Refresh GA4 properties">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
-              <path d="M21 3v6h-6"></path>
-            </svg>
-          </button>
-        </div>
-        <div class="ga-prop-picker-anchor">
-          <button id="gaPropToggle" class="picker-toggle ga-picker-toggle" type="button" aria-expanded="false">
-            <span id="gaPropLabel">Select GA4 property</span>
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M6 9l6 6 6-6"></path>
-            </svg>
-          </button>
-          <div id="gaPropMenu" class="picker-menu ga-picker-menu ga-prop-menu hidden">
-            <input id="gaPropSearch" class="picker-search" type="text" placeholder="Filter properties">
-            <div id="gaPropList" class="picker-list ga-picker-list ga-prop-list">
-              <div class="picker-empty">Loading properties…</div>
+        <section id="panelAnalytics" class="section panel-shell ws-panel hidden">
+          <header class="ws-head">
+            <h3>Google Analytics</h3>
+            <div class="ws-meta"><span id="gaReportCacheStatus" class="cache-note hidden"></span><span id="gaPropCacheStatus" class="cache-note hidden"></span><span id="gaKeyEventCacheStatus" class="cache-note hidden"></span></div>
+            <div class="ws-actions"><button id="gaExport" class="ws-icon" type="button" title="Export the breakdown as CSV" aria-label="Export the breakdown as CSV"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"></path><path d="M7 11l5 5 5-5"></path><path d="M5 20h14"></path></svg></button><button id="gaRefreshProps" class="ws-icon" type="button" title="Reload the property list" aria-label="Reload the property list"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h9"></path><path d="M17 15v5M14.5 17.5h5"></path></svg></button><button id="gaRefreshData" class="ws-icon" type="button" title="Refresh the report from Google" aria-label="Refresh the report from Google"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg></button></div>
+          </header>
+          <div class="ws-bar" role="group" aria-label="Google Analytics settings">
+            <div class="ws-pill is-wide property-shell ga-prop-shell">
+              <button id="gaPropToggle" class="picker-toggle ga-picker-toggle" type="button" aria-expanded="false" title="GA4 property">
+                <b>Property</b><span id="gaPropLabel">Select GA4 property</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+              </button>
+              <div id="gaPropMenu" class="picker-menu ga-picker-menu ga-prop-menu hidden">
+                <input id="gaPropSearch" class="picker-search" type="text" placeholder="Filter properties">
+                <div id="gaPropList" class="picker-list ga-picker-list ga-prop-list"><div class="picker-empty">Loading properties…</div></div>
+              </div>
+              <select id="gaProps" class="visually-hidden" tabindex="-1" aria-hidden="true"></select>
             </div>
-          </div>
-        </div>
-        <select id="gaProps" class="visually-hidden" tabindex="-1" aria-hidden="true"></select>
-        <div id="gaPropCacheStatus" class="subtle-note ga-inline-note cache-note hidden"></div>
-      </div>
-
-      <div class="cell span-2">
-        <label>Mode</label>
-        <div class="ga-mode-toggle" role="tablist" aria-label="GA4 reporting mode">
-          <button id="gaModeOverview" class="ga-mode-btn active" type="button" aria-pressed="true">Overview</button>
-          <button id="gaModeKeyEvents" class="ga-mode-btn" type="button" aria-pressed="false">Key events</button>
-        </div>
-      </div>
-
-      <!-- Row 2: Range + Compare prev -->
-      <div class="cell date-range-slot">
-        <label>Range</label>
-        <select id="gaRange">
-          <option value="7">Last 7 days</option>
-          <option value="28">Last 28 days</option>
-          <option value="90">Last 90 days</option>
-          <option value="custom">Custom…</option>
-        </select>
-        <div class="date-range-field date-range-replacement hidden" id="gaCustom" data-date-range data-start-id="gaStart" data-end-id="gaEnd" data-range-select-id="gaRange">
-          <input type="hidden" id="gaStart" />
-          <input type="hidden" id="gaEnd" />
-          <div class="date-range-control-row">
-            <button type="button" class="date-range-trigger" data-date-range-trigger aria-expanded="false">
-              <span class="date-range-trigger__icon" aria-hidden="true">&#128197;</span>
-              <span class="date-range-trigger__value" data-date-range-value>Select date range</span>
-              <span class="date-range-trigger__chevron" aria-hidden="true">&#8964;</span>
-            </button>
-            <button type="button" class="date-range-presets" data-date-range-presets title="Back to preset ranges" aria-label="Back to preset ranges">&#8630;</button>
-          </div>
-          <div class="date-range-popover" data-date-range-popover hidden></div>
-        </div>
-        <label class="switch-inline range-compare" title="Compare with the previous period">
-          <input type="checkbox" id="gaCompare" />
-          <span class="switch-inline__track" aria-hidden="true"></span>
-          <span class="switch-inline__label">Compare with previous period</span>
-        </label>
-      </div>
-
-      <!-- Row 4: Overview controls -->
-      <div class="cell ga-mode-overview">
-        <label>Dimension</label>
-        <select id="gaDim">
+            <div class="ws-seg" role="group" aria-label="GA4 report">
+              <button id="gaModeOverview" class="ga-mode-btn active" type="button" aria-pressed="true">Overview</button>
+              <button id="gaModeKeyEvents" class="ga-mode-btn" type="button" aria-pressed="false">Key events</button>
+            </div>
+            <div class="ws-pill ga-picker-shell ga-mode-keyevents hidden">
+              <button id="gaKeyEventToggle" class="picker-toggle ga-picker-toggle" type="button" aria-expanded="false">
+                <b>Events</b><span id="gaKeyEventLabel">Select events</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg>
+              </button>
+              <div id="gaKeyEventMenu" class="picker-menu ga-picker-menu hidden">
+                <input id="gaKeyEventSearch" class="picker-search" type="text" placeholder="Filter events">
+                <div id="gaKeyEventActions" class="ga-picker-actions hidden"></div>
+                <div id="gaKeyEventList" class="picker-list ga-picker-list"><div class="picker-empty">Pick a GA4 property.</div></div>
+              </div>
+            </div>
+            <div class="ws-pill date-range-slot">
+              <select id="gaRange" aria-label="Date range"><option value="7">Last 7 days</option><option value="28" selected>Last 28 days</option><option value="90">Last 90 days</option><option value="custom">Custom…</option></select>
+              <div class="date-range-field date-range-replacement hidden" id="gaCustom" data-date-range data-start-id="gaStart" data-end-id="gaEnd" data-range-select-id="gaRange">
+                <input id="gaStart" type="hidden" />
+                <input id="gaEnd" type="hidden" />
+                <div class="date-range-control-row">
+                  <button type="button" class="date-range-trigger" data-date-range-trigger aria-expanded="false"><span class="date-range-trigger__value" data-date-range-value>Select dates</span></button>
+                  <button type="button" class="date-range-presets" data-date-range-presets title="Back to preset ranges" aria-label="Back to preset ranges">&#8630;</button>
+                </div>
+                <div class="date-range-popover" data-date-range-popover hidden></div>
+              </div>
+            </div>
+            <label class="ws-pill ga-mode-overview" title="What the breakdown lists"><span>By</span><select id="gaDim">
           <optgroup label="Time">
             <option value="date" selected>Date</option>
           </optgroup>
@@ -8591,11 +8509,8 @@ html[data-mode="panel"] .sidebar.has-more-start.has-more-end{
             <option value="platform">Platform</option>
             <option value="screenResolution">Screen resolution</option>
           </optgroup>
-        </select>
-      </div>
-      <div class="cell ga-mode-overview">
-        <label>Metric</label>
-        <select id="gaMetric" title="Ranks and labels the breakdown table">
+        </select></label>
+            <label class="ws-pill ga-mode-overview" title="What the breakdown is ranked by"><span>Rank</span><select id="gaMetric" title="Ranks and labels the breakdown table">
           <optgroup label="Users">
             <option value="activeUsers">Active users</option>
           </optgroup>
@@ -8624,33 +8539,8 @@ html[data-mode="panel"] .sidebar.has-more-start.has-more-end{
             <option value="sessionKeyEventRate">Session key event rate</option>
             <option value="userKeyEventRate">User key event rate</option>
           </optgroup>
-        </select>
-      </div>
-
-      <!-- Row 4: Key event controls -->
-      <div class="cell ga-mode-keyevents hidden">
-        <label>Key events</label>
-        <div class="ga-picker-shell">
-          <button id="gaKeyEventToggle" class="picker-toggle ga-picker-toggle" type="button" aria-expanded="false">
-            <span id="gaKeyEventLabel">Select events</span>
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M6 9l6 6 6-6"></path>
-            </svg>
-          </button>
-          <div id="gaKeyEventMenu" class="picker-menu ga-picker-menu hidden">
-            <input id="gaKeyEventSearch" class="picker-search" type="text" placeholder="Filter events">
-            <div id="gaKeyEventActions" class="ga-picker-actions hidden"></div>
-            <div id="gaKeyEventList" class="picker-list ga-picker-list">
-              <div class="picker-empty">Pick a GA4 property.</div>
-            </div>
-          </div>
-        </div>
-        <div id="gaKeyEventNotice" class="subtle-note ga-inline-note hidden"></div>
-        <div id="gaKeyEventCacheStatus" class="subtle-note ga-inline-note cache-note hidden"></div>
-      </div>
-      <div class="cell ga-mode-keyevents hidden">
-        <label>Breakdown</label>
-        <select id="gaKeyBreakdown">
+        </select></label>
+            <label class="ws-pill ga-mode-keyevents hidden" title="What the breakdown lists"><span>By</span><select id="gaKeyBreakdown">
           <optgroup label="Attribution — Advertising → Key event performance">
             <option value="primaryChannelGroup">Primary channel group</option>
           </optgroup>
@@ -8662,255 +8552,141 @@ html[data-mode="panel"] .sidebar.has-more-start.has-more-end{
             <option value="deviceCategory">Device category</option>
             <option value="pagePathPlusQueryString">Page path and query string</option>
           </optgroup>
-        </select>
-      </div>
-
-      <div id="gaReportCacheStatus" class="cell span-2 subtle-note ga-inline-note cache-note hidden"></div>
-    </div>
-  </div>
-
-  <div id="gaResult" class="result"></div>
-</section>
-        <!-- End Analytics -->
-
-
-        <!-- Performance -->
-        <section id="panelBlend" class="section panel-shell hidden">
-          <div class="panel-top">
-            <div>
-              <span class="eyebrow">Command Centre</span>
-              <h3 id="blendClientName">Blended report</h3>
-              <p>Search Console, GA4 and CallRail in one place.</p>
-            </div>
-            <div class="context-actions">
-              <button id="blendRefresh" class="btn-top btn-icon" title="Force refresh" aria-label="Force refresh">
-                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path>
-                </svg>
-              </button>
-              <button id="blendRun" class="btn-top btn-run" type="button">Run</button>
-            </div>
+        </select></label>
+            <label class="ws-pill ws-toggle-pill" title="Compare with the previous period">
+              <input type="checkbox" id="gaCompare" checked />
+              <span class="ws-value">Compare</span>
+              <span class="ws-switch" aria-hidden="true"></span>
+            </label>
+            <button id="gaLoad" class="ws-run" type="button">Run</button>
           </div>
+          <div id="gaKeyEventNotice" class="ws-line hidden"></div>
+          <div id="gaResult" class="result"></div>
+          <div id="gaReport"></div>
+        </section>
 
-          <div id="blendConnectors" class="blend-connectors"></div>
-          <div id="blendSources" class="blend-sources-panel"></div>
-
-          <div class="blend-controls">
-            <div class="field-shell date-range-slot">
-              <span>Date range</span>
-              <select id="blendRange">
-                <option value="7">Last 7 days</option>
-                <option value="28" selected>Last 28 days</option>
-                <option value="90">Last 90 days</option>
-                <option value="custom">Custom…</option>
-              </select>
-              <div class="blend-custom hidden date-range-field date-range-replacement" id="blendCustomStart" data-date-range data-start-id="blendStart" data-end-id="blendEnd" data-max-offset="2" data-range-select-id="blendRange">
+        <!-- Blended -->
+        <section id="panelBlend" class="section panel-shell ws-panel hidden">
+          <header class="ws-head">
+            <h3 id="blendClientName">Blended report</h3>
+            <div class="ws-meta"><span id="blendCacheStatus" class="cache-note hidden"></span></div>
+            <div class="ws-actions"><button id="blendRefresh" class="ws-icon" type="button" title="Refresh every source" aria-label="Refresh every source"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg></button></div>
+          </header>
+          <div class="ws-bar" role="group" aria-label="Blended report settings">
+            <details class="ws-pop" id="blendSourcePop">
+              <summary class="ws-pill"><span class="ws-dots" id="blendSourceDots" aria-hidden="true"></span><span class="ws-value" id="blendSourceCount">Sources</span></summary>
+              <div class="ws-pop__body"><div id="blendConnectors"></div><div id="blendSources" class="blend-sources-panel"></div></div>
+            </details>
+            <div class="ws-pill date-range-slot">
+              <select id="blendRange" aria-label="Date range"><option value="7">Last 7 days</option><option value="28" selected>Last 28 days</option><option value="90">Last 90 days</option><option value="custom">Custom…</option></select>
+              <div class="date-range-field date-range-replacement hidden" id="blendCustomStart" data-date-range data-start-id="blendStart" data-end-id="blendEnd" data-max-offset="2" data-range-select-id="blendRange">
                 <input id="blendStart" type="hidden" />
                 <input id="blendEnd" type="hidden" />
                 <div class="date-range-control-row">
-                  <button type="button" class="date-range-trigger" data-date-range-trigger aria-expanded="false">
-                    <span class="date-range-trigger__icon" aria-hidden="true">&#128197;</span>
-                    <span class="date-range-trigger__value" data-date-range-value>Select date range</span>
-                    <span class="date-range-trigger__chevron" aria-hidden="true">&#8964;</span>
-                  </button>
+                  <button type="button" class="date-range-trigger" data-date-range-trigger aria-expanded="false"><span class="date-range-trigger__value" data-date-range-value>Select dates</span></button>
                   <button type="button" class="date-range-presets" data-date-range-presets title="Back to preset ranges" aria-label="Back to preset ranges">&#8630;</button>
                 </div>
                 <div class="date-range-popover" data-date-range-popover hidden></div>
               </div>
             </div>
-            <div class="blend-compare-shell">
-              <label class="switch-inline" title="Compare with the previous period">
-                <input type="checkbox" id="blendCompare" checked />
-                <span class="switch-inline__track" aria-hidden="true"></span>
-                <span class="switch-inline__label">Compare</span>
-              </label>
-            </div>
+            <label class="ws-pill" title="Which visitors the sessions, key events and calls describe"><span>Traffic</span><select id="blendSegmentQuick" aria-label="Traffic segment"></select></label>
+            <label class="ws-pill ws-toggle-pill" title="Compare with the previous period">
+              <input type="checkbox" id="blendCompare" checked />
+              <span class="ws-value">Compare</span>
+              <span class="ws-switch" aria-hidden="true"></span>
+            </label>
+            <button id="blendRun" class="ws-run" type="button">Run</button>
           </div>
-
-          <div id="blendKpis" class="blend-kpis"></div>
-          <div id="blendChart" class="blend-chart-card hidden"></div>
-          <div id="blendSections" class="blend-sections"></div>
           <div id="blendResult" class="result-shell"></div>
+          <div id="blendSections"></div>
         </section>
 
-        <div id="panelPerf" class="section panel-shell hidden">
-          <div class="panel-top">
-            <div>
-              <span class="eyebrow">Search Console</span>
-              <h3>Performance</h3>
-              <p>Clicks, impressions, CTR and position by query, page, country or device.</p>
-            </div>
-            <div class="context-actions">
-              <button id="refreshPerf" class="btn-top btn-icon" title="Force refresh" aria-label="Force refresh">
-                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path>
-                </svg>
-              </button>
-              <button id="loadPerf" class="btn-top btn-run" type="button" disabled>Run</button>
-            </div>
-          </div>
-
-          <div class="blend-controls">
-            <div class="field-shell date-range-slot">
-              <span>Date range</span>
-              <select id="perfRange">
-                <option value="7">Last 7 days</option>
-                <option value="28" selected>Last 28 days</option>
-                <option value="90">Last 90 days</option>
-                <option value="custom">Custom…</option>
-              </select>
-              <div class="perf-custom hidden date-range-field date-range-replacement" id="perfCustomStart" data-date-range data-start-id="dateStart" data-end-id="dateEnd" data-max-offset="2" data-range-select-id="perfRange">
+        <!-- Search Console -->
+        <div id="panelPerf" class="section panel-shell ws-panel hidden">
+          <header class="ws-head">
+            <h3>Search Console</h3>
+            <div class="ws-meta"><span id="perfCacheStatus" class="cache-note hidden"></span></div>
+            <div class="ws-actions"><button id="refreshSites" class="ws-icon" type="button" title="Reload the property list" aria-label="Reload the property list"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h9"></path><path d="M17 15v5M14.5 17.5h5"></path></svg></button><button id="refreshPerf" class="ws-icon" type="button" title="Refresh the report from Google" aria-label="Refresh the report from Google"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg></button></div>
+          </header>
+          <div class="ws-bar" role="group" aria-label="Search Console settings">
+            <label class="ws-pill"><span>Scope</span><select id="perfScope" aria-label="Scope"><option value="property" selected>Whole property</option><option value="page">One page</option></select></label>
+            <div class="ws-pill date-range-slot">
+              <select id="perfRange" aria-label="Date range"><option value="7">Last 7 days</option><option value="28" selected>Last 28 days</option><option value="90">Last 90 days</option><option value="custom">Custom…</option></select>
+              <div class="date-range-field date-range-replacement hidden" id="perfCustomStart" data-date-range data-start-id="dateStart" data-end-id="dateEnd" data-max-offset="2" data-range-select-id="perfRange">
                 <input id="dateStart" type="hidden" />
                 <input id="dateEnd" type="hidden" />
                 <div class="date-range-control-row">
-                  <button type="button" class="date-range-trigger" data-date-range-trigger aria-expanded="false">
-                    <span class="date-range-trigger__icon" aria-hidden="true">&#128197;</span>
-                    <span class="date-range-trigger__value" data-date-range-value>Select date range</span>
-                    <span class="date-range-trigger__chevron" aria-hidden="true">&#8964;</span>
-                  </button>
+                  <button type="button" class="date-range-trigger" data-date-range-trigger aria-expanded="false"><span class="date-range-trigger__value" data-date-range-value>Select dates</span></button>
                   <button type="button" class="date-range-presets" data-date-range-presets title="Back to preset ranges" aria-label="Back to preset ranges">&#8630;</button>
                 </div>
                 <div class="date-range-popover" data-date-range-popover hidden></div>
               </div>
             </div>
-            <label class="field-shell">
-              <span>Scope</span>
-              <select id="perfScope">
-                <option value="property" selected>Whole property</option>
-                <option value="page">This page only</option>
-              </select>
+            <label class="ws-pill ws-toggle-pill" title="Compare with the previous period">
+              <input type="checkbox" id="perfCompare" checked />
+              <span class="ws-value">Compare</span>
+              <span class="ws-switch" aria-hidden="true"></span>
             </label>
-            <div class="blend-compare-shell">
-              <label class="switch-inline" title="Compare with the previous period">
-                <input type="checkbox" id="perfCompare" checked />
-                <span class="switch-inline__track" aria-hidden="true"></span>
-                <span class="switch-inline__label">Compare</span>
-              </label>
-            </div>
+            <button id="loadPerf" class="ws-run" type="button" disabled>Run</button>
           </div>
-
-          <div id="perfCacheStatus" class="subtle-note cache-note hidden"></div>
-          <div id="perfKpis" class="blend-kpis"></div>
-          <div id="perfChart" class="blend-chart-card hidden"></div>
-          <div id="perfSections" class="blend-sections"></div>
           <div id="perfResult" class="result panel-result"></div>
+          <div id="perfSections"></div>
         </div>
 
         <!-- CallRail -->
-        <section id="panelCallRail" class="section panel-shell hidden">
-          <div class="panel-top">
-            <div>
-              <span class="eyebrow">CallRail</span>
-              <h3>Calls</h3>
-              <p>Attribution, volume and individual call detail.</p>
-            </div>
-            <div class="context-actions">
-              <button id="crExport" class="btn-top btn-quiet" type="button" title="Export the visible table as CSV">Export</button>
-              <button id="crRefreshData" class="btn-top btn-icon" type="button" title="Force refresh" aria-label="Force refresh">
-                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path>
-                </svg>
-              </button>
-              <button id="crLoad" class="btn-top btn-run" type="button">Run</button>
-            </div>
-          </div>
-
-          <div id="crConnection" class="cr-connection"></div>
-
-          <div class="blend-controls">
-            <label class="field-shell">
-              <span>Account</span>
-              <select id="crAccount" title="CallRail account"></select>
-            </label>
-            <label class="field-shell">
-              <span>Company</span>
-              <select id="crCompany" title="Company"></select>
-            </label>
-            <div class="field-shell date-range-slot">
-              <span>Date range</span>
-              <select id="crRange" title="Date range">
-                <option value="7">Last 7 days</option>
-                <option value="28" selected>Last 28 days</option>
-                <option value="90">Last 90 days</option>
-                <option value="custom">Custom…</option>
-              </select>
-              <div class="cr-custom hidden date-range-field date-range-replacement" id="crCustomStart" data-date-range data-start-id="crStart" data-end-id="crEnd" data-range-select-id="crRange">
+        <section id="panelCallRail" class="section panel-shell ws-panel hidden">
+          <header class="ws-head">
+            <h3>CallRail</h3>
+            <div class="ws-meta"><span id="crConnection"></span><span id="crReportCacheStatus" class="cache-note hidden"></span></div>
+            <div class="ws-actions"><button id="crExport" class="ws-icon" type="button" title="Export calls by source as CSV" aria-label="Export calls by source as CSV"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"></path><path d="M7 11l5 5 5-5"></path><path d="M5 20h14"></path></svg></button><button id="crRefreshData" class="ws-icon" type="button" title="Refresh the report from CallRail" aria-label="Refresh the report from CallRail"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg></button></div>
+          </header>
+          <div class="ws-bar" role="group" aria-label="CallRail settings">
+            <label class="ws-pill" title="CallRail account"><select id="crAccount" aria-label="CallRail account"></select></label>
+            <label class="ws-pill" title="Company"><select id="crCompany" aria-label="Company"></select></label>
+            <div class="ws-pill date-range-slot">
+              <select id="crRange" aria-label="Date range"><option value="7">Last 7 days</option><option value="28" selected>Last 28 days</option><option value="90">Last 90 days</option><option value="custom">Custom…</option></select>
+              <div class="date-range-field date-range-replacement hidden" id="crCustomStart" data-date-range data-start-id="crStart" data-end-id="crEnd" data-range-select-id="crRange">
                 <input id="crStart" type="hidden" />
                 <input id="crEnd" type="hidden" />
                 <div class="date-range-control-row">
-                  <button type="button" class="date-range-trigger" data-date-range-trigger aria-expanded="false">
-                    <span class="date-range-trigger__icon" aria-hidden="true">&#128197;</span>
-                    <span class="date-range-trigger__value" data-date-range-value>Select date range</span>
-                    <span class="date-range-trigger__chevron" aria-hidden="true">&#8964;</span>
-                  </button>
+                  <button type="button" class="date-range-trigger" data-date-range-trigger aria-expanded="false"><span class="date-range-trigger__value" data-date-range-value>Select dates</span></button>
                   <button type="button" class="date-range-presets" data-date-range-presets title="Back to preset ranges" aria-label="Back to preset ranges">&#8630;</button>
                 </div>
                 <div class="date-range-popover" data-date-range-popover hidden></div>
               </div>
             </div>
-            <div class="blend-compare-shell">
-              <label class="switch-inline" title="Compare with the previous period">
-                <input type="checkbox" id="crCompare" checked />
-                <span class="switch-inline__track" aria-hidden="true"></span>
-                <span class="switch-inline__label">Compare</span>
-              </label>
-            </div>
-          </div>
-
-          <details id="crFilters" class="blend-events">
-            <summary>
-              <span>Filters</span>
-              <span class="blend-events__count" id="crFilterCount">None active</span>
-            </summary>
-            <div class="blend-events__body">
-              <div class="blend-src-grid">
-                <label class="field-shell">
-                  <span>Device</span>
-                  <select id="crDevice">
+            <details class="ws-pop" id="crFilters">
+              <summary class="ws-pill"><span class="ws-value">Filters</span><span class="ws-count" id="crFilterCount"></span></summary>
+              <div class="ws-pop__body"><div class="ws-fields">
+                <label><span>Device</span><select id="crDevice">
                     <option value="all" selected>All devices</option>
                     <option value="desktop">Desktop</option>
                     <option value="mobile">Mobile</option>
-                  </select>
-                </label>
-                <label class="field-shell">
-                  <span>Lead status</span>
-                  <select id="crLeadStatus">
+                  </select></label>
+                <label><span>Lead status</span><select id="crLeadStatus">
                     <option value="" selected>All lead statuses</option>
                     <option value="good_lead">Good lead</option>
                     <option value="not_a_lead">Not a lead</option>
                     <option value="not_scored">Not scored</option>
-                  </select>
-                </label>
-                <label class="field-shell">
-                  <span>Caller type</span>
-                  <select id="crFirstTime">
+                  </select></label>
+                <label><span>Caller type</span><select id="crFirstTime">
                     <option value="" selected>All callers</option>
                     <option value="true">First-time only</option>
                     <option value="false">Returning only</option>
-                  </select>
-                </label>
-                <label class="field-shell">
-                  <span>Min duration (sec)</span>
-                  <input id="crMinDur" type="number" min="0" step="1" placeholder="0" />
-                </label>
-                <label class="field-shell">
-                  <span>Max duration (sec)</span>
-                  <input id="crMaxDur" type="number" min="0" step="1" placeholder="—" />
-                </label>
-              </div>
-            </div>
-          </details>
-
-          <div class="cr-tabs" role="tablist" aria-label="CallRail view">
-            <button id="crTabOverview" class="cr-tab is-on" type="button" role="tab" aria-selected="true" data-cr-tab="overview">Overview</button>
-            <button id="crTabCalls" class="cr-tab" type="button" role="tab" aria-selected="false" data-cr-tab="calls">Calls by source</button>
+                  </select></label>
+                <label><span>Shortest call (seconds)</span><input id="crMinDur" type="number" min="0" step="1" placeholder="Any" /></label>
+                <label><span>Longest call (seconds)</span><input id="crMaxDur" type="number" min="0" step="1" placeholder="Any" /></label>
+              </div></div>
+            </details>
+            <label class="ws-pill ws-toggle-pill" title="Compare with the previous period">
+              <input type="checkbox" id="crCompare" checked />
+              <span class="ws-value">Compare</span>
+              <span class="ws-switch" aria-hidden="true"></span>
+            </label>
+            <button id="crLoad" class="ws-run" type="button">Run</button>
           </div>
-
-          <div id="crReportCacheStatus" class="subtle-note cache-note hidden"></div>
-          <div id="crKpis" class="blend-kpis"></div>
-          <div id="crChart" class="blend-chart-card hidden"></div>
-          <div id="crSections" class="blend-sections"></div>
           <div id="crResult" class="result"></div>
+          <div id="crSections"></div>
           <div id="crPanelStatus" class="visually-hidden" aria-live="polite">Add a key in Settings.</div>
           <div id="crListCacheStatus" class="visually-hidden"></div>
           <div id="crCustom" class="hidden"></div>
@@ -8919,29 +8695,24 @@ html[data-mode="panel"] .sidebar.has-more-start.has-more-end{
           <button id="crRefreshLists" class="visually-hidden" type="button" tabindex="-1" aria-hidden="true"></button>
         </section>
 
+        <section id="panelGbp" class="section panel-shell ws-panel hidden" aria-label="Google Business Profile workspace"></section>
+
         <!-- Google Ads -->
-        <section id="panelGbp" class="section panel-shell hidden" aria-label="Google Business Profile workspace"></section>
-        <section id="panelGoogleAds" class="section panel-shell hidden">
-          <div class="panel-top">
-            <div><span class="eyebrow">Advertising</span><h3>Google Ads</h3><p>Reports and diagnostics.</p></div>
-            <div class="context-actions"><button id="adsRun" class="btn-top btn-run" type="button" disabled>Run report</button></div>
-          </div>
-          <div class="ads-controls">
-            <div class="ads-account">
-              <div class="ads-account-head"><label for="adsCustomer">Google Ads account</label><button id="adsRefreshAccounts" class="btn-top btn-icon" type="button" title="Reload accounts" aria-label="Reload Google Ads accounts"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 8a8 8 0 1 0 1 6"/><path d="M20 4v4h-4"/></svg></button></div>
-              <select id="adsCustomer"><option value="">Load accessible accounts</option></select>
-              <span id="adsAccountMeta" class="ads-account-meta">Choose a client account</span>
-            </div>
-            <label><span>Report</span><select id="adsPreset"><option value="account_overview">Account overview</option></select></label>
-            <label><span>Date range</span><select id="adsRange"><option value="yesterday">Yesterday</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="this_month">This month · includes today</option><option value="last_month">Last month</option><option value="year_to_date">Year to date · includes today</option><option value="custom">Custom dates</option></select></label>
-            <label><span>Compare with</span><select id="adsCompare"><option value="none">No comparison</option><option value="previous_period">Previous period</option><option value="previous_year">Previous year</option><option value="custom">Custom period</option></select></label>
-            <div id="adsCustom" class="ads-date-pair" hidden><label><span>Report start</span><input id="adsStart" type="date"></label><label><span>Report end</span><input id="adsEnd" type="date"></label></div>
-            <div id="adsCompareCustom" class="ads-date-pair" hidden><label><span>Comparison start</span><input id="adsCompareStart" type="date"></label><label><span>Comparison end</span><input id="adsCompareEnd" type="date"></label></div>
-          </div>
-          <p id="adsDateHint" class="ads-date-hint">Dates use the account timezone</p>
-          <details id="adsFilters" class="ads-filters">
-            <summary>Filters <span id="adsFilterCount">Optional</span></summary>
-            <div class="ads-filter-grid">
+        <section id="panelGoogleAds" class="section panel-shell ws-panel hidden">
+          <header class="ws-head">
+            <h3>Google Ads</h3>
+            <div class="ws-meta"><span id="adsStatus" role="status" aria-live="polite">Connect Google, then load accessible accounts.</span></div>
+            <div class="ws-actions"><button id="adsRefreshAccounts" class="ws-icon" type="button" title="Reload the account list" aria-label="Reload the account list"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h9"></path><path d="M17 15v5M14.5 17.5h5"></path></svg></button></div>
+          </header>
+          <div class="ws-bar" role="group" aria-label="Google Ads settings">
+            <label class="ws-pill is-wide"><span>Account</span><select id="adsCustomer"><option value="">Load accessible accounts</option></select></label>
+            <label class="ws-pill"><span>Report</span><select id="adsPreset"><option value="account_overview">Account overview</option></select></label>
+            <label class="ws-pill" title="Date range"><select id="adsRange"><option value="yesterday">Yesterday</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="this_month">This month · includes today</option><option value="last_month">Last month</option><option value="year_to_date">Year to date · includes today</option><option value="custom">Custom dates</option></select></label>
+            <label class="ws-pill"><span>Compare</span><select id="adsCompare"><option value="none">No comparison</option><option value="previous_period">Previous period</option><option value="previous_year">Previous year</option><option value="custom">Custom period</option></select></label>
+            <details class="ws-pop" id="adsFilters">
+              <summary class="ws-pill"><span class="ws-value">Filters</span><span class="ws-count" id="adsFilterCount"></span></summary>
+              <div class="ws-pop__body">
+            <div class="ws-fields ads-filter-grid">
               <label data-ads-filter="campaign"><span>Campaigns · optional, multiple</span><select id="adsCampaign" multiple size="4"></select></label>
               <label data-ads-filter="adGroup"><span>Ad groups · optional, multiple</span><select id="adsAdGroup" multiple size="4"></select></label>
               <label data-ads-filter="campaignName"><span>Campaign name contains</span><input id="adsCampaignName" type="search" maxlength="200" placeholder="Any campaign name"></label>
@@ -8963,154 +8734,143 @@ html[data-mode="panel"] .sidebar.has-more-start.has-more-end{
             </div>
             <div class="ads-condition-head"><span>Metric conditions · all must match</span><button id="adsAddThreshold" class="btn-top" type="button">Add condition</button></div>
             <div id="adsThresholds"></div>
-            <div class="ads-filter-footer"><p class="ads-filter-help">Ctrl / Cmd selects multiple campaigns or ad groups. Monetary conditions use the account currency. CTR and conversion rate use percentages (10 = 10%).</p><button id="adsResetFilters" class="btn-top" type="button">Reset filters</button></div>
-          </details>
-          <p id="adsReportNote" class="ads-report-note"></p>
-          <div id="adsStatus" class="subtle-note" role="status" aria-live="polite">Connect Google, then load accessible accounts.</div>
+            <div class="ads-filter-footer"><p class="ads-filter-help">Click to select or deselect campaigns, ad groups and conversion actions. Monetary conditions use the account currency. CTR and conversion rate use percentages (10 = 10%).</p><button id="adsResetFilters" class="btn-top" type="button">Reset filters</button></div>
+          </div>
+            </details>
+            <button id="adsRun" class="ws-run" type="button" disabled>Run</button>
+            <div id="adsCustom" class="ws-dates" hidden><div class="ws-fields"><label><span>Report from</span><input id="adsStart" type="date"></label><label><span>Report to</span><input id="adsEnd" type="date"></label></div></div>
+            <div id="adsCompareCustom" class="ws-dates" hidden><div class="ws-fields"><label><span>Compare from</span><input id="adsCompareStart" type="date"></label><label><span>Compare to</span><input id="adsCompareEnd" type="date"></label></div></div>
+          </div>
+          <div class="ws-line"><span id="adsDateHint">Dates use the account timezone</span><span id="adsAccountMeta">Choose a client account</span><span id="adsReportNote" hidden></span></div>
+          <div id="adsNotice"></div>
           <div id="adsResult" class="result panel-result" aria-busy="false"></div>
         </section>
 
         <!-- Merchant Center -->
-        <section id="panelMerchant" class="section panel-shell hidden">
-          <div class="panel-top">
-            <div><span class="eyebrow">Commerce</span><h3>Merchant Center</h3><p>Products and performance.</p></div>
-            <div class="context-actions">
-              <button id="merchantRun" class="btn-top btn-run" type="button">Run</button>
+        <section id="panelMerchant" class="section panel-shell ws-panel hidden">
+          <header class="ws-head">
+            <h3>Merchant Center</h3>
+            <div class="ws-meta"><span id="merchantStatus">Uses the connected Google account.</span></div>
+            <div class="ws-actions"><button id="merchantRefreshAccounts" class="ws-icon" type="button" title="Reload the account list" aria-label="Reload the account list"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h9"></path><path d="M17 15v5M14.5 17.5h5"></path></svg></button></div>
+          </header>
+          <div class="ws-bar" role="group" aria-label="Merchant Center settings">
+            <label class="ws-pill is-wide"><span>Account</span><select id="merchantAccount"><option value="">Load accessible accounts</option></select></label>
+            <label class="ws-pill"><span>Report</span><select id="merchantPreset"><option value="product_performance">Product performance</option><option value="product_status">Product status</option><option value="price_competitiveness">Price competitiveness</option><option value="price_insights">Price insights</option><option value="best_sellers">Best sellers</option><option value="competitive_visibility">Competitive visibility</option></select></label>
+            <label class="ws-pill" id="merchantMethodField"><span>Listings</span><select id="merchantMethod"><option value="">All listings</option><option value="ORGANIC">Free listings</option><option value="ADS">Shopping ads</option></select></label>
+            <div class="ws-pill date-range-slot" id="merchantRangeField">
+              <select id="merchantRange" aria-label="Date range"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="custom">Custom…</option></select>
+              <div class="date-range-field date-range-replacement hidden" id="merchantCustom" data-date-range data-start-id="merchantStart" data-end-id="merchantEnd" data-max-offset="1" data-range-select-id="merchantRange">
+                <input id="merchantStart" type="hidden" />
+                <input id="merchantEnd" type="hidden" />
+                <div class="date-range-control-row">
+                  <button type="button" class="date-range-trigger" data-date-range-trigger aria-expanded="false"><span class="date-range-trigger__value" data-date-range-value>Select dates</span></button>
+                  <button type="button" class="date-range-presets" data-date-range-presets title="Back to preset ranges" aria-label="Back to preset ranges">&#8630;</button>
+                </div>
+                <div class="date-range-popover" data-date-range-popover hidden></div>
+              </div>
             </div>
+            <label class="ws-pill ws-pill--xs hidden" id="merchantCountryField"><span>Country</span><input id="merchantCountry" type="text" maxlength="2" value="US" placeholder="US" /></label>
+            <label class="ws-pill ws-pill--s hidden" id="merchantCategoryField"><span>Category ID</span><input id="merchantCategory" type="text" inputmode="numeric" value="166" placeholder="166" /></label>
+            <button id="merchantRun" class="ws-run" type="button">Run</button>
           </div>
-          <div class="blend-controls marketing-controls marketing-controls--merchant">
-            <div class="field-shell marketing-account"><div class="marketing-field-head"><span>Merchant account</span><button id="merchantRefreshAccounts" class="btn-top btn-icon" type="button" title="Reload accounts" aria-label="Reload Merchant Center accounts"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 8a8 8 0 1 0 1 6"></path><path d="M20 4v4h-4"></path></svg></button></div><select id="merchantAccount"><option value="">Load accessible accounts</option></select></div>
-            <label class="field-shell"><span>Report</span><select id="merchantPreset"><option value="product_performance">Product performance</option><option value="product_status">Product status</option><option value="price_competitiveness">Price competitiveness</option><option value="price_insights">Price insights</option><option value="best_sellers">Best sellers</option><option value="competitive_visibility">Competitive visibility</option></select></label>
-            <label class="field-shell" id="merchantMethodField"><span>Listing type</span><select id="merchantMethod"><option value="">All listings</option><option value="ORGANIC">Free listings</option><option value="ADS">Shopping ads</option></select></label>
-            <div class="field-shell date-range-slot" id="merchantRangeField"><span>Date range</span><select id="merchantRange"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="custom">Custom…</option></select><div class="date-range-field date-range-replacement hidden" id="merchantCustom" data-date-range data-start-id="merchantStart" data-end-id="merchantEnd" data-max-offset="1" data-range-select-id="merchantRange"><input id="merchantStart" type="hidden" /><input id="merchantEnd" type="hidden" /><div class="date-range-control-row"><button type="button" class="date-range-trigger" data-date-range-trigger aria-expanded="false"><span class="date-range-trigger__icon" aria-hidden="true">&#128197;</span><span class="date-range-trigger__value" data-date-range-value>Select date range</span><span class="date-range-trigger__chevron" aria-hidden="true">&#8964;</span></button><button type="button" class="date-range-presets" data-date-range-presets title="Back to preset ranges" aria-label="Back to preset ranges">&#8630;</button></div><div class="date-range-popover" data-date-range-popover hidden></div></div></div>
-          </div>
-          <div class="blend-controls marketing-controls marketing-context hidden" id="merchantContextFields">
-            <label class="field-shell hidden" id="merchantCountryField"><span>Report country</span><input id="merchantCountry" maxlength="2" value="US" placeholder="US" /></label>
-            <label class="field-shell hidden" id="merchantCategoryField"><span>Product category ID</span><input id="merchantCategory" inputmode="numeric" value="166" placeholder="166" /></label>
-          </div>
-          <div id="merchantStatus" class="subtle-note">Uses the connected Google account and Merchant API.</div>
           <div id="merchantResult" class="result panel-result"></div>
+          <div id="merchantReport"></div>
         </section>
 
         <!-- On-Page -->
-        <div id="panelOnPage" class="section panel-shell hidden">
-          <div class="panel-top">
-            <div>
-              <span class="eyebrow">On-page</span>
-              <h3>Page checks</h3>
-              <p>Active page.</p>
-            </div>
-            <div class="context-actions">
-              <button id="runOnPage" class="btn-top btn-run" type="button">Run</button>
-            </div>
-          </div>
-          <div class="card">Grouped by issue.</div>
+        <div id="panelOnPage" class="section panel-shell ws-panel hidden">
+          <header class="ws-head">
+            <h3>On-page checks</h3>
+            <div class="ws-meta"><span id="onPageMeta">The page in your active tab</span></div>
+            <div class="ws-actions"><button id="runOnPage" class="ws-run" type="button">Scan again</button></div>
+          </header>
           <div id="onPageResult" class="result panel-result"></div>
         </div>
 
-
-
-        <div id="panelStructuredData" class="section panel-shell hidden">
-          <div class="panel-top">
-            <div>
-              <span class="eyebrow">Structured data</span>
-              <h3>Schema</h3>
-              <p>Active page.</p>
-            </div>
-            <div class="context-actions">
-              <button id="openSchemaValidator" class="btn-top btn-quiet" type="button">Validator<svg class="btn-ext" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"></path><path d="M9 7h8v8"></path></svg></button>
-              <button id="openRichResults" class="btn-top btn-quiet" type="button">Rich results<svg class="btn-ext" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"></path><path d="M9 7h8v8"></path></svg></button>
-              <button id="runStructuredData" class="btn-top btn-run" type="button">Run</button>
-            </div>
-          </div>
-          <div class="card">Cards, not raw JSON.</div>
+        <!-- Structured data -->
+        <div id="panelStructuredData" class="section panel-shell ws-panel hidden">
+          <header class="ws-head">
+            <h3>Structured data</h3>
+            <div class="ws-meta"><span id="structuredMeta">The page in your active tab</span></div>
+            <div class="ws-actions"><button id="openSchemaValidator" class="ws-icon" type="button" title="Open the Schema.org validator" aria-label="Open the Schema.org validator"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"></path><path d="M9 7h8v8"></path></svg>Validator</button><button id="openRichResults" class="ws-icon" type="button" title="Open the Google rich results test" aria-label="Open the Google rich results test"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"></path><path d="M9 7h8v8"></path></svg>Rich results</button><button id="runStructuredData" class="ws-run" type="button">Scan again</button></div>
+          </header>
           <div id="structuredDataResult" class="result panel-result"></div>
         </div>
 
-        <section id="panelSettings" class="section panel-shell hidden">
-          <div class="panel-top">
-            <div>
-              <span class="eyebrow">Settings</span>
-              <h3>Access</h3>
-              <p>Accounts and keys.</p>
+        <section id="panelSettings" class="section panel-shell ws-panel hidden">
+          <header class="ws-head">
+            <h3>Settings</h3>
+            <div class="ws-meta"><span id="settingsSummary" role="status"></span></div>
+          </header>
+
+          <h4 class="st-title">Connections</h4>
+          <div class="st-group">
+            <div id="settingsGoogleCard" class="st-item">
+              <span class="st-logo"><img src="icons/Google%20G.svg" alt="" /></span>
+              <div class="st-main">
+                <div class="st-name">Google <span id="googleActiveStatus" class="st-pill">Checking…</span></div>
+                <p class="st-note"><span id="settingsAccountEmail"></span><span id="googleAuthMode" class="hidden"></span><span id="settingsAccountHint"></span></p>
+              </div>
+              <div class="st-actions">
+                <button id="connectGoogle" type="button" class="st-btn is-main" hidden>Connect Chrome account</button>
+                <button id="settingsRefreshSites" type="button" class="st-btn" title="Load your Search Console and Analytics properties again" aria-label="Reload properties" hidden>Reload</button>
+                <button id="switchGoogle" type="button" class="st-btn" hidden>Add account</button>
+                <button id="useChromeGoogle" type="button" class="st-btn" hidden>Use Chrome account</button>
+                <button id="logoutSettings" type="button" class="st-btn is-quiet" hidden>Sign out</button>
+              </div>
+              <div id="googleAccountList" class="st-more st-accounts" role="group" aria-label="Google accounts" hidden></div>
+              <div id="settingsServices" class="st-more st-services" hidden></div>
             </div>
-            <div class="subtle-note">Settings only.</div>
+
+            <div id="settingsCallrailCard" class="st-item">
+              <span class="st-logo"><img src="icons/Callrail.png" alt="" /></span>
+              <div class="st-main">
+                <div class="st-name">CallRail <span id="callrailActiveStatus" class="st-pill">Checking…</span></div>
+                <p id="crStatus" class="st-note" role="status"></p>
+              </div>
+              <div class="st-actions">
+                <button id="settingsRefreshCallrail" type="button" class="st-btn" hidden>Reload accounts</button>
+                <button id="crReplaceKey" type="button" class="st-btn" hidden>Replace key</button>
+                <button id="crDisconnect" type="button" class="st-btn is-quiet" title="Remove the key from this browser" hidden>Disconnect</button>
+              </div>
+              <form id="crKeyForm" class="st-more st-form" hidden>
+                <input id="crApiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your CallRail API key" aria-label="CallRail API key" aria-describedby="crKeyNote" />
+                <button id="crSaveKey" type="submit" class="st-btn is-main">Connect</button>
+                <button id="crKeyCancel" type="button" class="st-btn is-quiet" hidden>Cancel</button>
+                <p id="crKeyNote" class="st-note">The key is kept until you close the browser, then removed.</p>
+              </form>
+            </div>
+
+            <div id="settingsGoogleAdsCard" class="st-item">
+              <span class="st-logo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg></span>
+              <div class="st-main">
+                <div class="st-name"><label for="adsLoginCustomerId">Google Ads manager account</label> <span class="st-tag">Optional</span></div>
+                <p id="adsApiStatus" class="st-note" role="status"></p>
+              </div>
+              <form id="adsConfigForm" class="st-actions st-form">
+                <input id="adsLoginCustomerId" inputmode="numeric" autocomplete="off" placeholder="123-456-7890" aria-describedby="adsApiStatus" />
+                <button id="adsSaveConfig" type="submit" class="st-btn">Save</button>
+                <button id="adsDisconnect" type="button" class="st-btn is-quiet" hidden>Clear</button>
+              </form>
+            </div>
           </div>
-            <div class="settings-grid">
-            <div id="settingsGoogleCard" class="card settings-card">
-              <div class="setting-stack">
-                <div class="setting-heading">
-                  <img class="setting-icon" src="icons/Google%20G.svg" alt="" aria-hidden="true" />
-                  <span class="setting-label">Google account</span>
-                  <span id="googleActiveStatus" class="setting-active" hidden aria-label="Google account connected"></span>
-                </div>
-                <div class="account-block">
-                  <div class="account-identity-line">
-                    <strong id="settingsAccountEmail">Not connected</strong>
-                    <span id="googleAuthMode" class="auth-mode hidden"></span>
-                  </div>
-                  <p id="settingsAccountHint">Choose the Google account you want to use.</p>
-                </div>
+
+          <h4 class="st-title">Reports</h4>
+          <div class="st-group">
+            <div id="settingsBlendCard" class="st-item">
+              <span class="st-logo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
+              <div class="st-main">
+                <div class="st-name"><label for="blendSegmentChoice">Traffic in the Blended report</label></div>
+                <p class="st-note">Sessions, key events and calls all count this traffic only.</p>
               </div>
-              <div id="googleAccountList" class="account-switcher"></div>
-              <div class="inline-actions">
-                <button id="connectGoogle" class="btn-top">Connect Chrome account</button>
-                <button id="switchGoogle" class="btn-top" hidden>Use another account</button>
-                <button id="useChromeGoogle" class="btn-top" hidden>Use Chrome account</button>
-                <button id="settingsRefreshSites" class="btn-top btn-icon" title="Reload properties" aria-label="Reload properties">
-                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
-                    <path d="M21 3v6h-6"></path>
-                  </svg>
-                </button>
-                <button id="settingsRefreshGa" class="btn-top">Refresh GA4</button>
-                <button id="logoutSettings" class="btn-top">Sign Out</button>
-              </div>
-            </div>
-            <div id="settingsCallrailCard" class="card settings-card">
-              <div class="setting-stack">
-                <div class="setting-heading">
-                  <img class="setting-icon setting-icon--callrail" src="icons/Callrail.png" alt="" aria-hidden="true" />
-                  <span class="setting-label">CallRail API</span>
-                  <span id="callrailActiveStatus" class="setting-active" hidden aria-label="CallRail connected"></span>
-                </div>
-                <input id="crApiKey" type="password" placeholder="Paste API key" />
-                <p class="subtle-note">The API key is kept only for the current browser session.</p>
-                <div id="crStatus" class="panel-callrail-status">Add an API key.</div>
-              </div>
-              <div class="inline-actions">
-                <button id="crSaveKey" class="btn-top">Save Key</button>
-                <button id="settingsRefreshCallrail" class="btn-top">Refresh CallRail</button>
-                <button id="crDisconnect" class="btn-top" title="Remove saved key">Disconnect</button>
-              </div>
-            </div>
-            <div id="settingsGoogleAdsCard" class="card settings-card">
-              <div class="setting-stack">
-                <div class="setting-heading"><img class="setting-icon" src="icons/Google%20G.svg" alt="" aria-hidden="true" /><span class="setting-label">Google Ads API</span></div>
-                <input id="adsLoginCustomerId" inputmode="numeric" autocomplete="off" placeholder="Manager customer ID (optional)" />
-                <p class="subtle-note">API access follows the Google Cloud project that owns this extension's OAuth client. Enter a manager customer ID without hyphens only when accessing client accounts through an MCC.</p>
-                <div id="adsApiStatus" class="panel-callrail-status">No developer token is required.</div>
-              </div>
-              <div class="inline-actions"><button id="adsSaveConfig" class="btn-top">Save manager ID</button><button id="adsDisconnect" class="btn-top">Clear manager ID</button></div>
-            </div>
-            <div id="settingsBlendCard" class="card settings-card">
-              <div class="setting-stack">
-                <div class="setting-heading">
-                  <span class="setting-label">Blended report</span>
-                </div>
-                <label class="field-shell">
-                  <span>Default view</span>
-                  <select id="blendSegmentChoice" title="Which slice of traffic the blended KPI cards describe"></select>
-                </label>
-                <p class="subtle-note">Sessions, key events and calls on the Blended report all describe this
-                  segment, so the numbers always refer to the same audience. Organic search is the default.</p>
-              </div>
+              <div class="st-actions"><span class="ws-pill"><select id="blendSegmentChoice"></select></span></div>
             </div>
           </div>
         </section>
 
       </div>
 
+      <div id="callPlayer" class="call-player" role="region" aria-label="Call recording" hidden></div>
       <div class="foot glass">
         <span id="accountLabel"></span>
         <nav class="foot-links">

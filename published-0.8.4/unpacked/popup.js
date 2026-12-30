@@ -1,4 +1,6 @@
 // popup.js — stable init + visual render; now mirrors signed-in email in sidebar credits.
+import { createAdsUI } from './ads-ui.js';
+import { createGbpUI } from './gbp-ui.js';
 
 const $ = id => document.getElementById(id);
 const qsa = sel => Array.from(document.querySelectorAll(sel));
@@ -880,6 +882,7 @@ const MAIN_EMPTY_STATE = `
   </div>
 `;
 const PANEL_STATE = {
+  navGbp: { showSCContext:false },
   navBlend: {
     showSCContext: false
   },
@@ -895,6 +898,12 @@ const PANEL_STATE = {
   navCallRail: {
     showSCContext: false
   },
+  navGoogleAds: {
+    showSCContext: false
+  },
+  navMerchant: {
+    showSCContext: false
+  },
   navOnPage: {
     showSCContext: false
   },
@@ -906,13 +915,16 @@ const PANEL_STATE = {
   }
 };
 const RESULT_TARGETS = {
+  navGbp: 'gbpResult',
   navBlend: 'blendResult',
   navIndex: 'indexResult',
   navPerf: 'perfResult',
   navOnPage: 'onPageResult',
   navStructuredData: 'structuredDataResult',
   navAnalytics: 'gaResult',
-  navCallRail: 'crResult'
+  navCallRail: 'crResult',
+  navGoogleAds: 'adsResult',
+  navMerchant: 'merchantResult'
 };
 function animateIn(el){
   if (!el) return;
@@ -967,6 +979,9 @@ function statusCardForError(error, { retryTarget='' } = {}){
 }
 function renderApiError(targetId, error, retryTarget=''){
   renderHtml(targetId, statusCardForError(error, { retryTarget }));
+}
+function renderReportLoading(targetId, message){
+  renderHtml(targetId, `<div class="report-loading" role="status"><span aria-hidden="true"></span>${escapeHtml(message)}</div>`);
 }
 function renderHtml(targetId, html){
   const resolvedId = targetId === 'result' ? (RESULT_TARGETS[document.querySelector('.nav button.active')?.id || 'navPerf'] || 'perfResult') : targetId;
@@ -1927,7 +1942,7 @@ async function gaLoadActiveReport({ forceRefresh=false } = {}){
     const eventNames = gaGetSelectedKeyEvents(prop);
     if (!eventNames.length) return clearResult('Pick at least one event.', 'gaResult');
 
-    clearResult(forceRefresh ? 'Refreshing…' : 'Loading…', 'gaResult');
+    renderReportLoading('gaResult', forceRefresh ? 'Refreshing key events…' : 'Loading key events…');
     try{
       const breakdown = $('gaKeyBreakdown')?.value || GA.breakdown;
       GA.breakdown = breakdown;
@@ -1972,7 +1987,7 @@ async function gaLoadActiveReport({ forceRefresh=false } = {}){
   }
 
   const dim = $('gaDim')?.value || 'date';
-  clearResult(forceRefresh ? 'Refreshing…' : 'Loading…', 'gaResult');
+  renderReportLoading('gaResult', forceRefresh ? 'Refreshing Analytics report…' : 'Loading Analytics report…');
   try{
     const overviewBase = {
       propertyId: prop,
@@ -3169,7 +3184,7 @@ function setPanelLoadState(key, loading){
 async function runOnPageAudit({ reason='button' } = {}){
   if (state.ui.panelLoads.onPage) return false;
   setPanelLoadState('onPage', true);
-  clearResult('Running audit…', 'onPageResult');
+  renderReportLoading('onPageResult', 'Scanning the active page…');
   try{
     const { results } = await runActivePageDiagnostics({ mode: 'onpage', includeFetch: true });
     renderOnPage(results?.[0]?.result || {});
@@ -3190,7 +3205,7 @@ async function runStructuredDataScan({ reason='button' } = {}){
     clearResult('Open a public page.', 'structuredDataResult');
     return false;
   }
-  clearResult('Scanning…', 'structuredDataResult');
+  renderReportLoading('structuredDataResult', 'Scanning page structured data…');
   try{
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
@@ -4290,6 +4305,17 @@ async function setAccountLabel(accountOverride=null){
     const account = r?.account || null;
     const email = account?.email || payload?.email || '';
     const provider = account?.provider || r?.provider || (email ? 'chrome' : '');
+    const googleIdentity = `${provider}:${email}`;
+    if (DIRECT_MARKETING.googleIdentity && DIRECT_MARKETING.googleIdentity !== googleIdentity){
+      DIRECT_MARKETING.generation++;
+      DIRECT_MARKETING.loaded.ads = false;
+      DIRECT_MARKETING.loading.ads = false;
+      ADS_UI.reset();
+      GBP_UI.reset();
+      if ($('navGbp')?.classList.contains('active') && email) void GBP_UI.load(true);
+      if ($('navGoogleAds')?.classList.contains('active') && email) void directMarketingEnsureAccounts('ads', true);
+    }
+    DIRECT_MARKETING.googleIdentity = googleIdentity;
     const webAvailable = !!r?.webAvailable;
     const label = $('accountLabel'); if (label) label.textContent = email ? email : '';
     const mini = $('accountMini'); if (mini) mini.textContent = email ? email : '—';
@@ -4342,6 +4368,13 @@ async function updateGoogleSwitchTip({ email='', provider='', webAvailable=false
 }
 
 async function resetGoogleUiState({ clearSelections=false } = {}){
+  DIRECT_MARKETING.generation++;
+  DIRECT_MARKETING.loaded.ads = false;
+  DIRECT_MARKETING.loaded.merchant = false;
+  DIRECT_MARKETING.loading.ads = false;
+  DIRECT_MARKETING.loading.merchant = false;
+  ADS_UI.reset();
+  GBP_UI.reset();
   state.ui.sitesCache = null;
   PERF.data = null;
   setSites([]);
@@ -4415,11 +4448,14 @@ async function runGoogleAccountChoice(messageType, buttonId){
 
 /* ---------- NAV ---------- */
 const navMap = {
+  navGbp: "panelGbp",
   navBlend:     "panelBlend",
   navIndex:     "panelIndex",
   navAnalytics: "panelAnalytics",
   navPerf:      "panelPerf",
   navCallRail:  "panelCallRail",
+  navGoogleAds: "panelGoogleAds",
+  navMerchant:  "panelMerchant",
   navOnPage:    "panelOnPage",
   navStructuredData: "panelStructuredData",
   navSettings:  "panelSettings"
@@ -4427,7 +4463,10 @@ const navMap = {
 
 function mountNav(){
   const activationMap = {
+    navGbp: () => { void GBP_UI.load(); },
     navBlend: () => { void blendEnsureSources(); },
+    navGoogleAds: () => { void directMarketingEnsureAccounts('ads'); },
+    navMerchant: () => { void directMarketingEnsureAccounts('merchant'); },
     navOnPage: () => runOnPageAudit({ reason:'tab' }),
     navStructuredData: () => runStructuredDataScan({ reason:'tab' })
   };
@@ -4646,7 +4685,7 @@ async function crLoadSummary({ forceRefresh=false } = {}){
   }).catch(()=>{});
 
   CR.loading = true;
-  renderHtml('crResult', statusCard(forceRefresh ? 'Refreshing CallRail…' : 'Loading CallRail…'));
+  renderReportLoading('crResult', forceRefresh ? 'Refreshing CallRail…' : 'Loading CallRail…');
   const base = {
     type:'callrailCallSummary', accountId, companyId, companyName,
     device: filters.device, lead_status: filters.lead,
@@ -5288,11 +5327,14 @@ function wsCaptureCurrent(name){
     callrailCompanyId: $('crCompany')?.value || '',
     callrailCompanyName: $('crCompany')?.selectedOptions?.[0]?.textContent || '',
     googleEmail: $('accountLabel')?.textContent || '',
+    gbpLocationNames: GBP_UI.selected(),
+    gbpGoogleIdentity: DIRECT_MARKETING.googleIdentity,
     createdAt: Date.now()
   };
 }
 function wsSummaryLine(workspace){
   const parts = [];
+  if (workspace.gbpLocationNames?.length) parts.push(`${workspace.gbpLocationNames.length} GBP locations`);
   if (workspace.gscSiteUrl) parts.push(workspace.gscSiteUrl.replace(/^sc-domain:/, '').replace(/^https?:\/\//, '').replace(/\/$/, ''));
   if (workspace.ga4PropertyName) parts.push(workspace.ga4PropertyName);
   else if (workspace.ga4PropertyId) parts.push(`GA4 ${workspace.ga4PropertyId}`);
@@ -5327,6 +5369,8 @@ async function wsApply(id){
   wsRender();
   wsCloseMenu();
 
+  GBP_UI.applyClient(workspace);
+
   if (workspace.gscSiteUrl && $('sites')){
     $('sites').value = workspace.gscSiteUrl;
     try { syncSitePickerLabel?.(); } catch(_){}
@@ -5359,7 +5403,7 @@ async function wsSaveCurrent(){
     return;
   }
   const workspace = wsCaptureCurrent(name);
-  if (!workspace.gscSiteUrl && !workspace.ga4PropertyId && !workspace.callrailCompanyId){
+  if (!workspace.gscSiteUrl && !workspace.ga4PropertyId && !workspace.callrailCompanyId && !workspace.gbpLocationNames.length){
     clearResult('Pick at least one property before saving a client.');
     return;
   }
@@ -5369,6 +5413,7 @@ async function wsSaveCurrent(){
   WS.activeId = existingIndex >= 0 ? WS.list[existingIndex].id : workspace.id;
   await wsPersist();
   wsRender();
+  GBP_UI.applyClient(wsActive());
   if (input) input.value = '';
   clearResult(`Saved ${name}.`);
 }
@@ -5379,6 +5424,7 @@ async function wsDelete(id){
   if (WS.activeId === id) WS.activeId = '';
   await wsPersist();
   wsRender();
+  GBP_UI.applyClient(wsActive());
 }
 function mountWorkspaces(){
   on('wsToggle', 'click', (event) => {
@@ -5558,7 +5604,7 @@ async function perfLoadReport({ forceRefresh=false } = {}){
   const prev = compare ? blendPrevRange(range) : null;
 
   PERF.loading = true;
-  renderHtml('perfResult', statusCard(forceRefresh ? 'Refreshing Search Console…' : 'Loading Search Console…'));
+  renderReportLoading('perfResult', forceRefresh ? 'Refreshing Search Console…' : 'Loading Search Console…');
   const dataState = currentGscDataState();
   const base = { type:'perf', siteUrl, url, pageOnly, dataState, forceRefresh };
   const job = (payload) => payload ? blendSend(payload) : Promise.resolve(null);
@@ -7509,7 +7555,208 @@ function mountBlend(){
   void blendRestore();
 }
 
-/* ==========================================================================
+/* ========================================================================== 
+   DIRECT GOOGLE ADS + MERCHANT API · 0.8.4
+   Both panels use the extension's existing Google OAuth account. Ads access
+   follows the OAuth client's Cloud project; no MCP, proxy or token header.
+   ========================================================================== */
+const DIRECT_MARKETING = {
+  googleIdentity:'',
+  generation:0,
+  loaded:{ ads:false, merchant:false },
+  loading:{ ads:false, merchant:false }
+};
+const ADS_UI = createAdsUI({ request:directMarketingRequest, escape:escapeHtml });
+const GBP_UI = createGbpUI({ request:directMarketingRequest, escape:escapeHtml, getClient:wsActive, getIdentity:()=>DIRECT_MARKETING.googleIdentity });
+
+function directMarketingDates(rangeId, startId, endId, { ignoreCustom=false } = {}){
+  if (!ignoreCustom && $(rangeId)?.value === 'custom'){
+    const startDate = $(startId)?.value || '';
+    const endDate = $(endId)?.value || '';
+    if (!startDate || !endDate) throw new Error('Choose a start and end date in the calendar.');
+    return { startDate, endDate };
+  }
+  const selectedDays = Number($(rangeId)?.value);
+  const days = Number.isFinite(selectedDays) && selectedDays > 0 ? selectedDays : 30;
+  const end = new Date();
+  end.setDate(end.getDate() - 1);
+  const start = new Date(end);
+  start.setDate(start.getDate() - days + 1);
+  return { startDate:dateRangeIso(start), endDate:dateRangeIso(end) };
+}
+function directMarketingFlatten(value, prefix='', out={}, depth=0){
+  if (depth > 3 || value == null){ if (prefix) out[prefix] = value; return out; }
+  if (Array.isArray(value)){ out[prefix || 'value'] = value.map(item => typeof item === 'object' ? JSON.stringify(item) : item).join(', '); return out; }
+  if (typeof value !== 'object'){ out[prefix || 'value'] = value; return out; }
+  Object.entries(value).forEach(([key, child]) => {
+    const next = prefix ? `${prefix}.${key}` : key;
+    if (child && typeof child === 'object' && !Array.isArray(child)) directMarketingFlatten(child, next, out, depth + 1);
+    else if (Array.isArray(child)) out[next] = child.map(item => typeof item === 'object' ? JSON.stringify(item) : item).join(', ');
+    else out[next] = child;
+  });
+  return out;
+}
+function directMarketingValue(key, value){
+  if (value == null || value === '') return '—';
+  const lower = String(key || '').toLowerCase();
+  const numeric = Number(value);
+  if (Number.isFinite(numeric) && /(?:costmicros|averagecpc|costperconversion|amountmicros)$/.test(lower)) return (numeric / 1000000).toLocaleString(undefined, { maximumFractionDigits:2 });
+  if (Number.isFinite(numeric) && /(?:ctr|rate)$/.test(lower)) return `${(numeric * 100).toFixed(2)}%`;
+  if (typeof value === 'number') return value.toLocaleString();
+  return String(value);
+}
+function directMarketingRender(targetId, rows, title, { preset='' } = {}){
+  const flatRows = (rows || []).map(row => directMarketingFlatten(row));
+  if (!flatRows.length) return renderHtml(targetId, statusCard(`No ${title.toLowerCase()} data was returned for this selection.`));
+  let overview = '';
+  if (targetId === 'merchantResult' && preset === 'product_performance'){
+    const views = (rows || []).map(row => row?.productPerformanceView).filter(Boolean);
+    if (views.length){
+      const total = key => views.reduce((sum, view) => sum + Number(view[key] || 0), 0);
+      const clicks = total('clicks');
+      const impressions = total('impressions');
+      const hasConversions = views.some(view => view.conversions != null);
+      const metrics = [
+        ['Clicks', clicks.toLocaleString()],
+        ['Impressions', impressions.toLocaleString()],
+        ['CTR', impressions ? `${(clicks / impressions * 100).toFixed(2)}%` : '—'],
+        hasConversions ? ['Conversions', total('conversions').toLocaleString(undefined, { maximumFractionDigits:2 })] : ['Rows loaded', views.length.toLocaleString()]
+      ];
+      overview = `<div class="marketing-overview"><p>Summary of returned rows · up to 250</p><div class="marketing-metrics">${metrics.map(([label,value]) => `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join('')}</div></div>`;
+    }
+  }
+  const keys = [];
+  flatRows.slice(0, 25).forEach(row => Object.keys(row).forEach(key => { if (!keys.includes(key) && keys.length < 10) keys.push(key); }));
+  const head = keys.map(key => `<th>${escapeHtml(toTitleCase(key.split('.').pop().replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' ')))}</th>`).join('');
+  const body = flatRows.map(row => `<tr>${keys.map(key => `<td>${escapeHtml(directMarketingValue(key, row[key]))}</td>`).join('')}</tr>`).join('');
+  renderHtml(targetId, `${overview}<section class="blend-section"><div class="blend-section__head"><div><h4>${escapeHtml(title)}</h4><p>${flatRows.length.toLocaleString()} row${flatRows.length === 1 ? '' : 's'}</p></div></div><div class="blend-table-shell"><table class="blend-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></section>`);
+}
+async function directMarketingRequest(type, payload={}){
+  const response = await send({ type, ...payload });
+  if (!response?.ok) throw apiErrorFromResponse(response, 'Google API request failed.');
+  return response.data;
+}
+function directMarketingFillAccounts(kind, items){
+  const isAds = kind === 'ads';
+  const select = $(isAds ? 'adsCustomer' : 'merchantAccount');
+  if (!select) return;
+  const previous = select.value;
+  const options = (items || []).map(item => {
+    if (isAds){
+      const id = String(item?.customerId || item?.resourceName || '').replace(/\D/g,'');
+      const formatted = id.replace(/(\d{3})(\d{3})(\d{4})/, '$1-$2-$3');
+      return { id, label:id ? `${item?.descriptiveName || 'Google Ads'} · ${formatted}${item?.manager ? ' · Manager' : ''}` : '' };
+    }
+    const id = String(item?.name || item?.accountId || item?.id || '').replace(/\D/g,'');
+    const label = item?.accountName || item?.displayName || item?.name || id;
+    return { id, label:id && label !== id ? `${label} · ${id}` : id };
+  }).filter(item => item.id);
+  select.innerHTML = options.length ? options.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`).join('') : '<option value="">No accessible accounts</option>';
+  if (options.some(item => item.id === previous)) select.value = previous;
+  sessionSelectionApply?.(select.id);
+}
+async function directMarketingEnsureAccounts(kind, force=false){
+  if (DIRECT_MARKETING.loading[kind] || (DIRECT_MARKETING.loaded[kind] && !force)) return;
+  const isAds = kind === 'ads';
+  const status = $(isAds ? 'adsStatus' : 'merchantStatus');
+  DIRECT_MARKETING.loading[kind] = true;
+  const generation = DIRECT_MARKETING.generation;
+  if (status) status.textContent = 'Loading accessible accounts…';
+  try{
+    const data = await directMarketingRequest(isAds ? 'googleAdsListCustomers' : 'merchantListAccounts');
+    if (generation !== DIRECT_MARKETING.generation) return;
+    const items = isAds ? (data.customers || data) : data.accounts;
+    if (isAds){
+      ADS_UI.setAccounts(items);
+      sessionSelectionApply('adsCustomer');
+      await ADS_UI.accountChanged();
+    }else directMarketingFillAccounts(kind, items);
+    DIRECT_MARKETING.loaded[kind] = true;
+    if (status && (!isAds || data?.warning)) status.textContent = data?.warning || `${(items || []).length} accessible account${(items || []).length === 1 ? '' : 's'}.`;
+  }catch(error){
+    if (generation !== DIRECT_MARKETING.generation) return;
+    if (status) status.textContent = normalizeApiError(error).message;
+    renderHtml(isAds ? 'adsResult' : 'merchantResult', statusCardForError(error, { retryTarget:isAds ? 'adsRefreshAccounts' : 'merchantRefreshAccounts' }));
+  }finally{ if (generation === DIRECT_MARKETING.generation) DIRECT_MARKETING.loading[kind] = false; }
+}
+async function directMarketingRunAds(){ await ADS_UI.run(); }
+async function directMarketingRunMerchant(){
+  const accountId = $('merchantAccount')?.value;
+  if (!accountId) return renderHtml('merchantResult', statusCard('Select a Merchant Center account first.'));
+  const preset = $('merchantPreset')?.value || 'product_performance';
+  renderReportLoading('merchantResult', 'Loading Merchant Center report…');
+  try{
+    const usesDate = ['product_performance','best_sellers','competitive_visibility'].includes(preset);
+    const dates = directMarketingDates('merchantRange', 'merchantStart', 'merchantEnd', { ignoreCustom:!usesDate });
+    const data = await directMarketingRequest('merchantRunPreset', {
+      accountId, preset, ...dates,
+      countryCode:String($('merchantCountry')?.value || 'US').trim().toUpperCase(),
+      categoryId:String($('merchantCategory')?.value || '166').trim(),
+      marketingMethod:$('merchantMethod')?.value || ''
+    });
+    directMarketingRender('merchantResult', data.rows, $('merchantPreset')?.selectedOptions?.[0]?.textContent || 'Merchant Center', { preset });
+    if ($('merchantStatus')) $('merchantStatus').textContent = `${dates.startDate} – ${dates.endDate}`;
+  }catch(error){ renderApiError('merchantResult', error, 'merchantRun'); }
+}
+function directMarketingUpdateMerchantFields(){
+  const preset = $('merchantPreset')?.value || 'product_performance';
+  const usesDate = ['product_performance','best_sellers','competitive_visibility'].includes(preset);
+  const usesMethod = ['product_performance','competitive_visibility'].includes(preset);
+  const usesCountry = ['price_competitiveness','best_sellers','competitive_visibility'].includes(preset);
+  const usesCategory = ['best_sellers','competitive_visibility'].includes(preset);
+  $('merchantRangeField')?.classList.toggle('hidden', !usesDate);
+  $('merchantMethodField')?.classList.toggle('hidden', !usesMethod);
+  $('merchantCountryField')?.classList.toggle('hidden', !usesCountry);
+  $('merchantCategoryField')?.classList.toggle('hidden', !usesCategory);
+  $('merchantContextFields')?.classList.toggle('hidden', !usesCountry && !usesCategory);
+  const allListings = $('merchantMethod')?.options?.[0];
+  if (allListings) allListings.textContent = preset === 'competitive_visibility' ? 'Shopping ads (default)' : 'All listings';
+}
+async function directMarketingHydrateAdsConfig(){
+  const response = await send({ type:'googleAdsGetConfig' }).catch(() => null);
+  if ($('adsLoginCustomerId')) $('adsLoginCustomerId').value = response?.data?.loginCustomerId || '';
+  if ($('adsApiStatus')) $('adsApiStatus').textContent = response?.data?.loginCustomerId
+    ? `Manager account ${response.data.loginCustomerId} will be used for client access.`
+    : 'No developer token is required. API access follows the OAuth client’s Google Cloud project.';
+}
+function mountDirectMarketing(){
+  ADS_UI.mount();
+  GBP_UI.mount();
+  document.addEventListener('gbp-map-client', async event => {
+    const client = WS.list.find(item => item.id === event.detail.clientId);
+    if (!client) return;
+    client.gbpLocationNames = event.detail.names;
+    client.gbpGoogleIdentity = DIRECT_MARKETING.googleIdentity;
+    await wsPersist();
+    wsRender();
+    GBP_UI.applyClient(client);
+  });
+  on('adsRefreshAccounts','click', () => { DIRECT_MARKETING.loaded.ads = false; void directMarketingEnsureAccounts('ads', true); });
+  on('merchantRefreshAccounts','click', () => { DIRECT_MARKETING.loaded.merchant = false; void directMarketingEnsureAccounts('merchant', true); });
+  on('adsRun','click', () => { void directMarketingRunAds(); });
+  on('merchantRun','click', () => { void directMarketingRunMerchant(); });
+  on('merchantRange','change', () => setDateRangeMode('merchantRange', 'merchantStart', $('merchantRange')?.value === 'custom', { open:$('merchantRange')?.value === 'custom' }));
+  on('merchantPreset','change', directMarketingUpdateMerchantFields);
+  directMarketingUpdateMerchantFields();
+  on('adsSaveConfig','click', async () => {
+    const loginCustomerId = $('adsLoginCustomerId')?.value?.trim() || '';
+    const response = await send({ type:'googleAdsSetConfig', loginCustomerId });
+    if (!response?.ok){ if ($('adsApiStatus')) $('adsApiStatus').textContent = response?.error || 'Could not save Ads settings.'; return; }
+    DIRECT_MARKETING.loaded.ads = false;
+    await directMarketingHydrateAdsConfig();
+    void directMarketingEnsureAccounts('ads', true);
+  });
+  on('adsDisconnect','click', async () => {
+    await send({ type:'googleAdsSetConfig', loginCustomerId:'' });
+    DIRECT_MARKETING.loaded.ads = false;
+    ADS_UI.reset();
+    if ($('adsCustomer')) $('adsCustomer').innerHTML = '<option value="">Load accessible accounts</option>';
+    await directMarketingHydrateAdsConfig();
+  });
+  void directMarketingHydrateAdsConfig();
+}
+
+/* ========================================================================== 
    SIDE PANEL
    ========================================================================== */
 function mountSidePanel(){
@@ -7539,7 +7786,7 @@ async function init(){
   await initSidebarUX();
   await gaHydrateState();
   await hydrateGscDataState();
-  const retryTargets = new Set(['refreshSites', 'inspect', 'refreshPerf', 'blendRefresh', 'crRefreshData', 'gaRefreshData']);
+  const retryTargets = new Set(['refreshSites', 'inspect', 'refreshPerf', 'blendRefresh', 'crRefreshData', 'gaRefreshData', 'adsRefreshAccounts', 'merchantRefreshAccounts', 'adsRun', 'merchantRun']);
   document.addEventListener('click', event => {
     const nav = event.target?.closest?.('[data-status-nav]')?.getAttribute('data-status-nav');
     if (nav === 'navSettings'){
@@ -7567,6 +7814,7 @@ async function init(){
   mountAccountSwitcher();
   mountPerf();
   mountCallRail();
+  mountDirectMarketing();
   mountBlend();
   mountDateRanges();
   mountSidePanel();
@@ -7646,7 +7894,7 @@ async function init(){
     const siteUrl = $('sites')?.value?.trim(); const url = normalizeUrl($('inspectUrl')?.value?.trim() || '');
     if(!url) return clearResult('Enter a valid URL.');
     if(!propertyCoversUrl(siteUrl, url)) return clearResult(`Property doesn't cover this URL.`);
-    clearResult('Inspecting…', 'indexResult');
+    renderReportLoading('indexResult', 'Checking URL indexing…');
     const r = await send({ type:'inspect', siteUrl, url });
     if(r.ok){
       let livePage = null;
@@ -7738,6 +7986,18 @@ const EMPTY_STATE_PANELS = {
     desc: 'Attribution, volume and individual call detail.',
     blocked: 'Add your CallRail API key in Settings, then pick an account.'
   },
+  navGoogleAds: {
+    run: 'adsRun', refresh: null,
+    results: ['adsResult'],
+    desc: 'Campaign, ad group, keyword, search-term and asset performance.',
+    blocked: 'Connect Google and load a Google Ads account.'
+  },
+  navMerchant: {
+    run: 'merchantRun', refresh: null,
+    results: ['merchantResult'],
+    desc: 'Product performance, product status and market insights.',
+    blocked: 'Connect Google and load a Merchant Center account.'
+  },
   navIndex: {
     run: 'inspect', refresh: null,
     results: ['indexResult'],
@@ -7809,7 +8069,8 @@ function emptyStateRefresh(navId){
   if (!box) return;
 
   const empty = emptyStateIsEmpty(cfg);
-  box.classList.toggle('l2-hide', !empty);
+  const hasStatus = (cfg.results || []).some(id => !!$(id)?.querySelector('.status-card'));
+  box.classList.toggle('l2-hide', !empty || hasStatus);
   if (!empty) return;
 
   const last = EMPTY_STATE.lastRun[navId];
@@ -7880,7 +8141,7 @@ async function mountPanelEmptyStates(){
    repopulation is what makes the choice stick.
    ========================================================================== */
 const SESSION_SELECTION_KEY = 'sessionSelections';
-const SESSION_SELECTION_IDS = ['sites', 'gaProps', 'crAccount', 'crCompany'];
+const SESSION_SELECTION_IDS = ['sites', 'gaProps', 'crAccount', 'crCompany', 'adsCustomer', 'merchantAccount'];
 // "All companies" is a deliberate choice whose value is the empty string, so an
 // empty value has to be storable for that one select.
 const SESSION_SELECTION_ALLOW_EMPTY = new Set(['crCompany']);

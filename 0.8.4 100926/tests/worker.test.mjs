@@ -19,6 +19,8 @@ const area = name => ({
 });
 
 let onMessage = null;
+const offscreen = { open: false, created: 0 };
+const badge = { text: '' };
 globalThis.chrome = {
   runtime: {
     id: 'test',
@@ -27,7 +29,8 @@ globalThis.chrome = {
     getPlatformInfo: async () => ({ os: 'win' }),
     onMessage: { addListener: fn => { onMessage = fn; } },
     onInstalled: { addListener: () => {} },
-    onConnect: { addListener: () => {} }
+    onConnect: { addListener: () => {} },
+    getContexts: async () => offscreen.open ? [{}] : []
   },
   storage: { local: area('local'), session: area('session') },
   identity: {
@@ -39,7 +42,8 @@ globalThis.chrome = {
   },
   tabs: { query: async () => [] },
   scripting: { executeScript: async () => [] },
-  action: { onClicked: { addListener: () => {} } },
+  action: { onClicked: { addListener: () => {} }, setTitle: async () => {}, setBadgeBackgroundColor: async () => {}, setBadgeText: async ({ text }) => { badge.text = text; } },
+  offscreen: { createDocument: async () => { offscreen.created += 1; await new Promise(resolve => setTimeout(resolve, 5)); offscreen.open = true; } },
   sidePanel: { setPanelBehavior: async () => {}, open: async () => {} }
 };
 
@@ -142,4 +146,108 @@ test('an error with nothing cached is reported with its taxonomy instead of thro
   assert.equal(typeof response.error, 'string');
   assert.equal(response.retryable, false, '403 is the account\'s problem, not a transient one');
   assert.equal(calls.length, 1, 'and it must not be retried');
+});
+
+test('a Business Profile change is accepted for the signed-in Chrome account and refused for another', async () => {
+  store.local.chromeGoogleProfile = { email: 'Owner@example.com', name: 'Owner' };
+  store.local.googleAuthProvider = 'chrome';
+  calls.length = 0;
+  responder = () => ({ body: { comment: 'Thanks' } });
+  const change = { type: 'gbpWrite', operation: 'not-a-real-operation' };
+
+  const own = await send({ ...change, expectedEmail: 'owner@example.com' });
+  assert.doesNotMatch(own.error || '', /account changed/i, 'the active Chrome account must pass the identity check');
+
+  const other = await send({ ...change, expectedEmail: 'someone@example.com' });
+  assert.equal(other.ok, false);
+  assert.match(other.error, /account changed/i);
+  assert.equal(calls.filter(c => c.method !== 'GET').length, 0, 'nothing may be sent for an unknown operation');
+});
+
+test('simultaneous identical reads share one request', async () => {
+  calls.length = 0;
+  responder = () => ({ body: { siteEntry: [{ siteUrl: 'https://shared.example/' }] } });
+  // A real service takes a moment to answer, which is when the calls overlap.
+  const instant = globalThis.fetch;
+  globalThis.fetch = async (...args) => { await new Promise(resolve => setTimeout(resolve, 60)); return instant(...args); };
+  const replies = await Promise.all([1, 2, 3].map(() => send({ type: 'listSites', forceRefresh: true })));
+  globalThis.fetch = instant;
+  assert.ok(replies.every(reply => reply.ok && reply.data[0].siteUrl === 'https://shared.example/'));
+  assert.equal(calls.length, 1);
+});
+
+test('reports stored at the same time all stay in the cache index', async () => {
+  responder = () => ({ body: { rows: [{ keys: ['x'], clicks: 1 }] } });
+  const base = { type: 'perf', siteUrl: 'https://example.com/', startDate: '2026-01-01', endDate: '2026-01-31', rowLimit: 10, forceRefresh: true };
+  const dimensions = ['query', 'page', 'country', 'device', 'date'];
+  await Promise.all(dimensions.map(name => send({ ...base, dimensions: [name] })));
+  calls.length = 0;
+  const again = await Promise.all(dimensions.map(name => send({ ...base, forceRefresh: false, dimensions: [name] })));
+  assert.ok(again.every(reply => reply.cache.source === 'cache'));
+  assert.equal(calls.length, 0);
+  const stored = Object.keys(store.local).filter(key => key.startsWith('api_cache:'));
+  const index = JSON.stringify(store.local.__api_cache_index__);
+  for (const key of stored) assert.ok(index.includes(key.replace(/^api_cache:/, '')) || index.includes(key), `${key} is not indexed`);
+});
+
+test('a service that times out is reported as retryable, not left hanging', async () => {
+  for (const key of Object.keys(store.local)) if (key.startsWith('api_cache:') || key === '__api_cache_index__') delete store.local[key];
+  responder = () => { throw new DOMException('The service did not respond in time.', 'TimeoutError'); };
+  const response = await send({ type: 'listSites', forceRefresh: true });
+  assert.equal(response.ok, false);
+  assert.equal(response.code, 'timeout');
+  assert.equal(response.retryable, true);
+});
+
+test('the GA4 property is found from the web data streams', async () => {
+  const query = globalThis.chrome.tabs.query;
+  globalThis.chrome.tabs.query = async () => [{ id: 1, url: 'https://www.example.com/' }];
+  globalThis.chrome.scripting.executeScript = async () => [{ result: ['G-ABC1234567'] }];
+  calls.length = 0;
+  responder = url => url.includes('/dataStreams')
+    ? { body: { dataStreams: [
+        { name: 'properties/42/dataStreams/1', type: 'IOS_APP_DATA_STREAM', iosAppStreamData: {} },
+        { name: 'properties/42/dataStreams/2', type: 'WEB_DATA_STREAM', webStreamData: { measurementId: 'G-ABC1234567', defaultUri: 'https://www.example.com' } }] } }
+    : url.includes('/accounts')
+      ? { body: { accounts: [{ name: 'accounts/1', displayName: 'Acme' }] } }
+      : { body: { properties: [{ name: 'properties/42', displayName: 'Site' }] } };
+  const response = await send({ type: 'gaDetectFromTab' });
+  globalThis.chrome.tabs.query = query;
+  assert.equal(response.ok, true, response.error);
+  assert.equal(response.data.propertyId, '42');
+  assert.ok(calls.some(c => c.url.includes('/properties/42/dataStreams')));
+  assert.ok(!calls.some(c => c.url.includes('webDataStreams')));
+});
+
+test('a rejected CallRail request reports CallRail\'s reason, not advice about Google reports', async () => {
+  store.session.callrailApiKey = 'test-key';
+  responder = () => ({ ok: false, status: 400, body: { error: 'group_by is invalid' } });
+  const response = await send({ type: 'callrailCallSummary', accountId: 'a', group_by: 'source', start_date: '2026-12-01', end_date: '2026-12-07', forceRefresh: true });
+  assert.equal(response.ok, false);
+  assert.match(response.error, /CallRail rejected the request: group_by is invalid/);
+});
+
+test('recording addresses are requested every time and never stored', async () => {
+  store.session.callrailApiKey = 'test-key';
+  responder = () => ({ ok: true, body: { url: 'https://media.example/secret-recording.mp3' } });
+  const before = calls.length;
+  for (let i = 0; i < 2; i++) assert.equal((await send({ type: 'callrailRecording', accountId: 'a', callId: 'CAL1' })).data.url, 'https://media.example/secret-recording.mp3');
+  assert.equal(calls.length - before, 2);
+  assert.equal(JSON.stringify(store).includes('secret-recording'), false);
+});
+
+test('the page that plays recordings is opened once, however many surfaces ask', async () => {
+  const replies = await Promise.all([send({ type: 'callAudioOpen' }), send({ type: 'callAudioOpen' })]);
+  assert.ok(replies.every(reply => reply.ok));
+  await send({ type: 'callAudioOpen' });
+  assert.equal(offscreen.created, 1);
+});
+
+test('player commands are left for the offscreen page, and the toolbar shows when a recording plays', () => {
+  const never = () => assert.fail('the worker must not answer');
+  assert.equal(onMessage({ target: 'call-audio', action: 'state' }, {}, never), false);
+  assert.equal(onMessage({ type: 'callAudioState', state: { status: 'playing' } }, {}, never), false);
+  assert.equal(badge.text, '▶');
+  onMessage({ type: 'callAudioState', state: { status: 'paused' } }, {}, never);
+  assert.equal(badge.text, '');
 });

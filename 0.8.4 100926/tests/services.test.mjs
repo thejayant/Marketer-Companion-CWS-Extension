@@ -3,7 +3,7 @@
 // signed-in browser. These are the cases that were untestable before.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCallrailApi, CALLRAIL_PAGE_GUARD } from '../callrail-api.js';
+import { createCallrailApi, CALLRAIL_PAGE_GUARD, splitDays } from '../callrail-api.js';
 import { createGscApi, covers, buildSearchAnalyticsBody, weightedTotals, normalizeGscDataState } from '../gsc-api.js';
 import { createGaApi, buildRunReportBody, normalizeKeyEvents, GA_PAGE_GUARD } from '../ga-api.js';
 
@@ -201,4 +201,60 @@ test('key events are named, deduplicated of blanks and sorted', () => {
   ]);
   assert.deepEqual(rows.map(r => r.eventName), ['add_to_cart', 'purchase']);
   assert.equal(rows[1].custom, true);
+});
+
+// ---------- CallRail: daily figures, call filters and recordings ----------
+
+test('daily CallRail figures use the time-series endpoint, never a summary grouped by date', async () => {
+  const seen = [];
+  const api = createCallrailApi({
+    request: async (path, params) => {
+      seen.push({ path, params });
+      return { data: [{ date: params.end_date, total_calls: 2, first_time_callers: 1 }, { date: params.start_date, total_calls: 9 }] };
+    }
+  });
+  const result = await api.callSummary({ accountId: 'a', companyId: 'c', group_by: 'date', start_date: '2026-12-23', end_date: '2026-12-29', device: 'mobile', include_voicemails: true });
+  assert.deepEqual(seen.map(call => call.path), ['/a/a/calls/timeseries.json']);
+  assert.equal(seen[0].params.group_by, undefined, 'CallRail answers 400 to group_by=date');
+  assert.equal(seen[0].params.interval, 'day');
+  assert.equal(seen[0].params.company_id, 'c');
+  assert.equal(seen[0].params.device, 'mobile');
+  assert.deepEqual(result.rows.map(row => [row.key, row.total_calls]), [['2026-12-23', 9], ['2026-12-29', 2]], 'days stay in date order');
+});
+
+test('a long daily range is split so no request exceeds the 200-point limit', () => {
+  assert.deepEqual(splitDays('2026-12-01', '2026-12-31'), [['2026-12-01', '2026-12-31']]);
+  assert.deepEqual(splitDays('2026-12-01', '2026-12-01'), [['2026-12-01', '2026-12-01']]);
+  assert.deepEqual(splitDays('2026-01-01', '2026-12-31'), [
+    ['2026-01-01', '2026-06-29'], ['2026-06-30', '2026-12-26'], ['2026-12-27', '2026-12-31']
+  ]);
+});
+
+test('the call list sends documented filters and keeps only the chosen source', async () => {
+  let sent = null;
+  const calls = [
+    { id: 1, source: 'Google Ads', first_call: true },
+    { id: 2, source: 'Bing Ads', note: 'found us on Google Ads' },
+    { id: 3, source: 'google ads', first_call: false }
+  ];
+  const api = createCallrailApi({ request: async (path, params) => { sent = params; return { calls, total_records: 3 }; } });
+  const list = await api.listCalls({ accountId: 'a', source: 'Google Ads', answered: 'false', first_time_callers: 'true', min_duration: '30' });
+  assert.deepEqual(list.calls.map(call => call.id), [1, 3]);
+  assert.equal(list.total, 2);
+  assert.equal(sent.search, 'Google Ads');
+  assert.equal('source_name' in sent, false, 'source_name is the tracking number name, not the source');
+  assert.equal(sent.answer_status, 'missed');
+  assert.equal(sent.call_type, 'first_call');
+  assert.equal(sent.min_duration, '30');
+  const returning = await api.listCalls({ accountId: 'a', first_time_callers: 'false' });
+  assert.deepEqual(returning.calls.map(call => call.id), [2, 3]);
+});
+
+test('a recording address is always https, and a missing one is an error', async () => {
+  let reply = { url: 'http://app.callrail.com/calls/CAL1/recording/redirect?access_key=k' };
+  const paths = [];
+  const api = createCallrailApi({ request: async path => { paths.push(path); return reply; } });
+  assert.equal((await api.callRecording({ accountId: 'a', callId: 'CAL1' })).url, 'https://app.callrail.com/calls/CAL1/recording/redirect?access_key=k');
+  assert.deepEqual(paths, ['/a/a/calls/CAL1/recording.json']);
+  for (reply of [{}, null, { url: 'javascript:alert(1)' }]) await assert.rejects(api.callRecording({ accountId: 'a', callId: 'CAL1' }), /no recording/);
 });

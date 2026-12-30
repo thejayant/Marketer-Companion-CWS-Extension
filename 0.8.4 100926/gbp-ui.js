@@ -1,10 +1,12 @@
 import {GBP_REPORTS,GBP_LABELS,format,totals,periodTotals,combineDaily,change,filterReviews,reviewSummary,stars,attention,dates,months,previousMonths,timezone} from './gbp-reporting.js';
+import {createReportKit,dateSpan,shortDate} from './report-kit.js';
+import {csvCell} from './ads-reporting.js';
 
-export function createGbpUI({request,escape,getClient=()=>null,getIdentity=()=>''}) {
+export function createGbpUI({request,escape,getClient=()=>null,getIdentity=()=>'',kit=createReportKit({escape,csvCell})}) {
   const $=id=>document.getElementById(id),e=value=>escape(String(value??''));
-  const state={discovery:null,loading:false,loadToken:0,runToken:0,busy:false,data:[],errors:[],rows:[],columns:[],visible:new Set(),page:0,pageSize:25,sort:null,search:'',chart:'impressions',stale:false,writeBusy:false,selection:new Set(),restoredSelection:null,report:'overview',setupOpen:true};
+  const state={discovery:null,loading:false,loadToken:0,runToken:0,busy:false,data:[],errors:[],rows:[],columns:[],visible:new Set(),page:0,pageSize:25,sort:null,search:'',cards:12,clientId:null,stale:false,writeBusy:false,selection:new Set(),restoredSelection:null,report:'overview'};
   const option=(value,label)=>`<option value="${e(value)}">${e(label)}</option>`;
-  const field=(id,label,control,extra='')=>`<label class="gbp-field ${extra}" for="${id}"><span>${label}</span>${control}</label>`;
+  const field=(id,label,control)=>`<label for="${id}"><span>${label}</span>${control}</label>`;
   const select=(id,values)=>`<select id="${id}">${values.map(([value,label])=>option(value,label)).join('')}</select>`;
   const input=(id,type='text',extra='')=>`<input id="${id}" type="${type}" ${extra}>`;
   const selected=()=>[...state.selection];
@@ -18,49 +20,26 @@ export function createGbpUI({request,escape,getClient=()=>null,getIdentity=()=>'
     });
     modes();
   }
-  function setSetup(open) {
-    state.setupOpen=open;
-    if(!$('gbpSetup'))return;
-    $('gbpSetup').hidden=!open;
-    $('gbpEditRun').hidden=open;
-    $('gbpEditRun').setAttribute('aria-expanded',String(open));
-  }
-  function runChips(input,coverage) {
-    const wrap=$('gbpRunChips');if(!wrap)return;
-    if(!input){wrap.hidden=true;wrap.innerHTML='';return;}
-    const chip=(label,value)=>`<span class="gbp-runchip"><span>${e(label)}</span>${e(value)}</span>`;
-    let period=input.report==='keywords'?`${input.monthStart} → ${input.monthEnd}`:'';
-    if(!period) {
-      const range=state.data[0]?.ranges?.current;
-      if(range)period=`${range.startDate} → ${range.endDate}`;
-      else try{const fallback=dates(input).current;period=`${fallback.startDate} → ${fallback.endDate}`;}catch{period='—';}
-    }
-    const comparison=input.report==='keywords'?input.monthComparison:input.comparison;
-    wrap.innerHTML=chip('Locations',coverage)+chip('Dates',period)
-      +chip('Compare',comparison==='none'?'No comparison':comparison.replace(/_/g,' '))
-      +chip('Zone',input.timeZone);
-    wrap.hidden=false;
-  }
+  function closePopovers(){document.querySelectorAll('#panelGbp .ws-pop[open]').forEach(pop=>{pop.open=false;});}
+  // The report states its own dates, so the hint is only for a report still to run.
+  function syncHint(){if(!$('gbpHint'))return;$('gbpHint').hidden=!!state.data.length&&!state.stale;$('gbpDataNote').textContent=selected().length?'':'Choose locations, then select Run.';}
   function periodNote() {
     const target=$('gbpPeriodNote');if(!target)return;
     try {
-      if(report()==='keywords'){target.textContent=`${$('gbpMonthStart').value} to ${$('gbpMonthEnd').value}, complete calendar months only.`;target.hidden=false;return;}
+      if(report()==='keywords'){target.textContent='Complete calendar months only';return;}
       const range=dates({range:$('gbpRange').value,startDate:$('gbpStart').value,endDate:$('gbpEnd').value,comparison:$('gbpCompare').value,compareStart:$('gbpCompareStart').value,compareEnd:$('gbpCompareEnd').value,timeZone:timezone($('gbpTimezone').value.trim())});
-      target.textContent=range.previous
-        ?`${range.current.startDate} → ${range.current.endDate}, against ${range.previous.startDate} → ${range.previous.endDate}. Both periods use the same selected locations.`
-        :`${range.current.startDate} → ${range.current.endDate}. No comparison selected.`;
-      target.hidden=false;
-    }catch(error){target.textContent=error.message;target.hidden=false;}
+      target.textContent=`${spanOf(range.current)}${range.previous?`, compared with ${spanOf(range.previous)}`:''} · ${$('gbpTimezone').value.trim()}`;
+    }catch(error){target.textContent=error.message;}
   }
   function filterCount() {
     const badge=$('gbpFilterCount');if(!badge)return;
     const ids=['gbpCategory','gbpRegion','gbpLabel','gbpOpen','gbpThreshold','gbpKeywordText','gbpKeywordExclude','gbpKeywordType','gbpBrandTerms','gbpBrandFilter','gbpRating','gbpReplyFilter','gbpCommentFilter','gbpReviewText','gbpReviewAge','gbpContentType','gbpContentText','gbpContentState'];
     const applied=ids.filter(id=>$(id)&&!$(id).closest('[hidden]')&&$(id).value!=='').length;
-    badge.textContent=`${applied} applied`;badge.hidden=!applied;
+    badge.textContent=applied||'';
   }
-  function status(text,error=false){$('gbpStatus').textContent=text;$('gbpStatus').classList.toggle('gbp-error',error);}
-  function buttons(){ $('gbpRun').disabled=state.busy||state.loading||!selected().length;$('gbpRun').textContent=state.busy?'Loading…':'Run report';$('gbpCancel').hidden=!state.busy;$('gbpRefresh').disabled=state.loading||state.busy;$('gbpResult').setAttribute('aria-busy',String(state.busy)); }
-  function invalidate(){state.runToken++;state.busy=false;state.stale=state.data.length>0;buttons();if(state.stale)status('Selection changed. Run the report to update the results.');}
+  function status(text,error=false){$('gbpStatus').textContent=text;$('gbpStatus').title=text;$('gbpStatus').classList.toggle('gbp-error',error);}
+  function buttons(){ $('gbpRun').disabled=state.busy||state.loading||!selected().length;$('gbpRun').textContent=state.busy?'Loading…':state.stale?'Update':'Run';$('gbpCancel').hidden=!state.busy;$('gbpRefresh').disabled=state.loading||state.busy;$('gbpResult').setAttribute('aria-busy',String(state.busy)); }
+  function invalidate(){const cancelled=state.busy;state.runToken++;state.busy=false;state.stale=state.data.length>0;buttons();if(cancelled){if($('gbpProgress'))$('gbpProgress').hidden=true;status('Stopped because the settings changed. Select Run again.');}else if(state.stale)status('Settings changed. Select Update to refresh the report.');syncHint();}
   function prefsKey(){return `gbpPreferences:${getIdentity()||'signed-out'}`;}
   async function prefs(){return (await chrome.storage.local.get(prefsKey()))[prefsKey()]||{};}
   async function savePrefs(change){const key=prefsKey();const previous=(await chrome.storage.local.get(key))[key]||{};await chrome.storage.local.set({[key]:{...previous,...change}});}
@@ -75,12 +54,13 @@ export function createGbpUI({request,escape,getClient=()=>null,getIdentity=()=>'
     const shown=all.filter(filterLocations).length;
     const chosen=all.filter(location=>state.selection.has(location.name));
     if($('gbpSelectionCount'))$('gbpSelectionCount').textContent=`${chosen.length} selected · ${shown} shown`;
+    if($('gbpSelectionLabel'))$('gbpSelectionLabel').textContent=!chosen.length?'Choose locations':chosen.length===1?chosen[0].title:chosen.length===all.length?`All ${all.length}`:`${chosen.length} of ${all.length}`;
     const chips=$('gbpSelectedChips');if(!chips)return;
-    const visible=chosen.slice(0,12);
+    const visible=chosen.slice(0,6);
     chips.innerHTML=chosen.length
       ?visible.map(location=>`<span class="gbp-chip" role="listitem">${e(location.title)} · ${e(locationCode(location))}<button type="button" class="gbp-chip-remove" data-gbp-deselect="${e(location.name)}" aria-label="Remove ${e(location.title)} from the selection">×</button></span>`).join('')
         +(chosen.length>visible.length?`<span class="gbp-chip gbp-chip-more" role="listitem">+${chosen.length-visible.length} more</span>`:'')
-        +`<button type="button" id="gbpClearChips" class="gbp-chip-clear">Clear all</button>`
+        +`<button type="button" id="gbpClearChips" class="gbp-chip-clear">Clear</button>`
       :'';
     chips.querySelectorAll('[data-gbp-deselect]').forEach(button=>{button.onclick=()=>toggleLocation(button.dataset.gbpDeselect,false);});
     if($('gbpClearChips'))$('gbpClearChips').onclick=()=>{fillLocations([]);invalidate();};
@@ -99,56 +79,20 @@ export function createGbpUI({request,escape,getClient=()=>null,getIdentity=()=>'
     const list=$('gbpLocations');
     list.innerHTML=locations.length
       ?locations.map(location=>`<label class="gbp-location-row"><input type="checkbox" data-gbp-location="${e(location.name)}"${state.selection.has(location.name)?' checked':''}><span class="gbp-location-text"><span class="gbp-location-name">${e(location.title)}</span><span class="gbp-location-meta">${e(locationCode(location))}</span></span></label>`).join('')
-      :'<p class="gbp-caption gbp-location-empty">No locations match the current search or filters.</p>';
+      :'<p class="gbp-location-empty">No locations match the current search or filters.</p>';
     list.querySelectorAll('input[data-gbp-location]').forEach(box=>{box.onchange=()=>toggleLocation(box.dataset.gbpLocation,box.checked);});
     renderSelection();
     buttons();
   }
-  // Motion: one timeline per state change, nothing loops. Entrances use
-  // cubic-bezier(.22,1,.36,1); exits are shorter. prefers-reduced-motion drops
-  // every transform and duration, so content simply appears.
   const ENTER='cubic-bezier(.22, 1, .36, 1)';
   const calm=()=>typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
-  function rise(element,delay,duration,shift) {
-    if(!element||typeof element.animate!=='function')return;
-    const soft=calm();
-    element.animate(
-      [{opacity:0,transform:soft?'none':`translateY(${shift}px)`},{opacity:1,transform:'none'}],
-      {duration:soft?1:duration,delay:soft?0:delay,easing:ENTER,fill:'backwards'}
-    );
-  }
-  function marked(name,root){return [...(root||$('gbpResult')||document).querySelectorAll(`[data-anim="${name}"]`)];}
-  function reveal(only) {
-    const result=$('gbpResult');if(!result)return;
-    if(only==='line') {
-      const line=marked('line')[0];
-      if(!line)return;
-      const polylines=[...line.querySelectorAll('polyline')];
-      polylines.forEach(shape=>{
-        if(calm()||typeof shape.getTotalLength!=='function'||typeof shape.animate!=='function')return;
-        const length=shape.getTotalLength();
-        if(!length)return;
-        shape.animate(
-          [{strokeDasharray:`${length} ${length}`,strokeDashoffset:length},{strokeDasharray:`${length} ${length}`,strokeDashoffset:0}],
-          {duration:480,delay:160,easing:ENTER,fill:'backwards'}
-        );
-      });
-      return;
-    }
-    rise(result.querySelector('.gbp-coverage'),0,180,6);
-    marked('kpi').forEach((card,index)=>rise(card,60+index*35,220,8));
-    marked('finding').forEach((card,index)=>rise(card,260+Math.min(index,6)*28,200,8));
-  }
-  function revealRows() {
-    marked('row').slice(0,25).forEach((row,index)=>rise(row,index*18,180,6));
-  }
-  function progress(done,total,current='') {
+  function progress(done,total,current='',failed=0) {
     const wrap=$('gbpProgress');if(!wrap)return;
     wrap.hidden=!state.busy;
     const bar=wrap.querySelector('.gbp-progress-bar');
     bar.setAttribute('aria-valuenow',String(done));bar.setAttribute('aria-valuemax',String(total));
     $('gbpProgressFill').style.width=`${total?Math.round(done/total*100):0}%`;
-    $('gbpProgressText').textContent=`${done} of ${total} locations${current?` · loading ${current}`:''}${state.errors.length?` · ${state.errors.length} failed`:''}`;
+    $('gbpProgressText').textContent=`${done} of ${total} locations${current?` · loading ${current}`:''}${failed?` · ${failed} failed`:''}`;
   }
   // Holds the MV3 service worker awake for the length of a run, so a long
   // paginated report is not cut off mid-request.
@@ -177,27 +121,32 @@ export function createGbpUI({request,escape,getClient=()=>null,getIdentity=()=>'
       if(saved.input.comparison)$('gbpCompare').value=saved.input.comparison;
       if(saved.input.monthStart)$('gbpMonthStart').value=saved.input.monthStart;
       if(saved.input.monthEnd)$('gbpMonthEnd').value=saved.input.monthEnd;
-      modes();render();
+      for(const [id,key] of [['gbpStart','startDate'],['gbpEnd','endDate'],['gbpCompareStart','compareStart'],['gbpCompareEnd','compareEnd'],['gbpMonthCompare','monthComparison']])if(saved.input[key])$(id).value=saved.input[key];
+      modes();render();syncHint();
       if(state.restoredSelection.length)fillLocations(state.restoredSelection);
-      status(`Showing the last report from this browser session, run ${new Date(saved.savedAt).toLocaleString()}. Run again for current data.`);
+      state.loadedAt=saved.savedAt;status(loadedText());
     }catch{}
   }
+  const loadedText=()=>`Loaded ${new Date(state.loadedAt).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}`;
   async function load(force=false) {
     if(state.loading||state.discovery&&!force)return;
-    const token=++state.loadToken;state.loading=true;invalidate();status('Discovering accounts and locations…');buttons();
+    const token=++state.loadToken;state.loading=true;invalidate();status('Loading your locations…');buttons();
     try {
       const data=await request('gbpDiscover',{});if(token!==state.loadToken)return;
       state.discovery=data;
-      $('gbpAccount').innerHTML=option('','All accounts / groups')+data.accounts.map(account=>option(account.name,account.accountName||account.name)).join('');
+      $('gbpAccount').innerHTML=option('','All accounts')+data.accounts.map(account=>option(account.name,account.accountName||account.name)).join('');
       const saved=await prefs();if(token!==state.loadToken)return;
       $('gbpTimezone').value=saved.timeZone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
       const client=getClient();applyClient(client);
-      status(data.warnings.length?`Discovery warnings: ${data.warnings.join(' · ')}`:`${data.locations.length} locations discovered. Select locations to begin.`,!!data.warnings.length);
-      $('gbpConnection').textContent='Shared Google connection · business.manage access';
-      const chip=$('gbpAccountChip');chip.textContent=`${data.locations.length} locations discovered`;chip.hidden=false;
+      status(data.warnings.length?data.warnings.join(' '):`${plural(data.locations.length,'location')} available`,!!data.warnings.length);
       periodNote();
       await restoreRun();if(token!==state.loadToken)return;
-    }catch(error){if(token===state.loadToken)status(error.message,true);}
+      // One location needs no choosing; several open the picker straight away.
+      if(!state.selection.size&&!state.data.length) {
+        if(data.locations.length===1)fillLocations([data.locations[0].name]);
+        else if(data.locations.length&&!$('panelGbp').classList.contains('hidden'))$('gbpSetup').open=true;
+      }
+    }catch(error){if(token===state.loadToken){status('Locations could not be loaded.',true);if(!state.data.length)$('gbpReport').innerHTML=`<div class="rk"><div class="rk-empty"><b>Your locations could not be loaded</b>${e(error.message)}<button type="button" class="rk-link" data-gbp-reload>Try again</button></div></div>`;}}
     finally{if(token===state.loadToken){state.loading=false;buttons();}}
   }
   function modes() {
@@ -207,7 +156,6 @@ export function createGbpUI({request,escape,getClient=()=>null,getIdentity=()=>'
     $('gbpReviewFilters').hidden=key!=='reviews';$('gbpKeywordFilters').hidden=!keyword;$('gbpContentFilters').hidden=key!=='content';
     $('gbpMetricFilters').hidden=!['overview','performance','locations'].includes(key);
     $('gbpGrain').hidden=key!=='performance';
-    $('gbpDataNote').textContent=keyword?'Keywords use complete calendar months. Below-threshold values remain <N.':key==='reviews'?'Reviews are currently retrievable records. Current all-time ratings are separate from selected-period results.':key==='audit'?'Current profile fields and an extension checklist. Availability and category rules vary.':key==='content'?'Post and media inventory; legacy post/photo insights are unavailable.':'Impressions are not unique people across platforms or days. Call clicks are button clicks, not answered calls.';
   }
   function readInput() {
     const base={report:report(),range:$('gbpRange').value,startDate:$('gbpStart').value,endDate:$('gbpEnd').value,comparison:$('gbpCompare').value,compareStart:$('gbpCompareStart').value,compareEnd:$('gbpCompareEnd').value,timeZone:timezone($('gbpTimezone').value.trim()),monthStart:$('gbpMonthStart').value,monthEnd:$('gbpMonthEnd').value,monthComparison:$('gbpMonthCompare').value,optionalMetrics:[...document.querySelectorAll('#gbpOptionalMetrics input:checked')].map(el=>el.value)};
@@ -219,168 +167,206 @@ export function createGbpUI({request,escape,getClient=()=>null,getIdentity=()=>'
   async function run() {
     let input;try{input=readInput();}catch(error){status(error.message,true);return;}
     const names=selected();if(!names.length)return;if(names.length>100){status('Choose up to 100 locations per run.',true);return;}
-    const token=++state.runToken;state.busy=true;state.stale=false;state.data=[];state.errors=[];state.rows=[];state.page=0;state.sort=null;state.search='';$('gbpResult').innerHTML='';$('gbpInspector').innerHTML='';buttons();
-    setSetup(false);
+    const token=++state.runToken;state.busy=true;
+    // The report on screen stays until the new one is complete, so stopping a run loses nothing.
+    const loaded=[],errors=[];
+    closePopovers();closeInspector(false);buttons();
     void savePrefs({timeZone:input.timeZone});
     let cursor=0,done=0;
     const locations=names.map(name=>state.discovery.locations.find(location=>location.name===name));
     const alive=keepAlive();
-    status(`Running ${GBP_REPORTS.find(([id])=>id===input.report)[1]} for ${locations.length} ${locations.length===1?'location':'locations'}…`);
+    status('Loading…');
     progress(0,locations.length,locations[0]?.title||'');
     async function worker() {
       while(cursor<locations.length&&token===state.runToken) {
         const location=locations[cursor++];
-        try {const data=await request('gbpRunLocation',{...input,locationName:location.name,accountName:location.accountName});if(token!==state.runToken)return;state.data.push({...data,location});}
-        catch(error){if(token!==state.runToken)return;state.errors.push({location:location.title,error:error.message});}
-        done++;progress(done,locations.length,locations[cursor]?.title||'');
+        try {const data=await request('gbpRunLocation',{...input,locationName:location.name,accountName:location.accountName});if(token!==state.runToken)return;loaded.push({...data,location});}
+        catch(error){if(token!==state.runToken)return;errors.push({location:location.title,error:error.message});}
+        done++;progress(done,locations.length,locations[cursor]?.title||'',errors.length);
       }
     }
     await Promise.all([worker(),worker()]).finally(alive);if(token!==state.runToken)return;
-    state.busy=false;state.input=input;state.selectedCount=names.length;state.restoredSelection=null;buttons();$('gbpProgress').hidden=true;render();void saveRun();
+    state.data=loaded;state.errors=errors;state.rows=[];state.page=0;state.sort=null;state.search='';state.cards=12;state.stale=false;state.loadedAt=Date.now();
+    state.busy=false;state.input=input;state.selectedCount=names.length;state.restoredSelection=null;buttons();$('gbpProgress').hidden=true;render();syncHint();void saveRun();
     const warnings=state.data.flatMap(item=>item.warnings||[]);
-    status(`${state.data.length}/${names.length} locations loaded${state.errors.length?' · Partial coverage':''}${warnings.length?' · '+warnings.join(' · '):''}`,state.errors.length>0||warnings.length>0);
+    status(!state.data.length?'No location could be loaded.':warnings.length?warnings.join(' '):loadedText(),!state.data.length||warnings.length>0);
   }
-  const summary=(label,value,note='')=>`<div class="gbp-kpi"><span>${e(label)}</span><strong>${e(value)}</strong><small>${e(note)}</small></div>`;
-  const CARET_UP='<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 15l7-7 7 7"></path></svg>';
-  const CARET_DOWN='<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 9l-7 7-7-7"></path></svg>';
-  function sparkline(rows,metric) {
-    const values=(rows||[]).map(row=>row[metric]).filter(value=>value!=null);
-    if(values.length<2)return '';
-    const max=Math.max(...values),min=Math.min(...values),span=max-min||1;
-    const points=rows.map((row,index)=>row[metric]==null?null:`${(index/(rows.length-1)*100).toFixed(2)},${(24-(row[metric]-min)/span*22).toFixed(2)}`).filter(Boolean).join(' ');
-    return `<svg class="gbp-spark" viewBox="0 0 100 26" preserveAspectRatio="none" aria-hidden="true"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"></polyline></svg>`;
-  }
-  function trend(current,previous) {
-    if(current==null||previous==null||previous===0)return 'flat';
-    return current>previous?'up':current<previous?'down':'flat';
-  }
+  /* ---------- report view ---------- */
+  const COLOUR='#1fae5c';
+  const STAR_COLOURS={5:'#1fae5c',4:'#178348',3:'#7d8f85',2:'#d9782f',1:'#dc3c3d'};
+  const DAILY=['overview','performance','locations'];
+  const number=value=>format(Number(value));
+  const day=iso=>shortDate(String(iso||'').slice(0,10));
+  const plural=(count,one,many=one+'s')=>`${format(count)} ${count===1?one:many}`;
+  const spanOf=range=>dateSpan({start:range.startDate,end:range.endDate});
   function columns(list){return list.map(([key,label,type='text'])=>({key,label,type}));}
-  function columnsLabel(){return `Columns · ${state.visible.size} of ${state.columns.length}`;}
+  function columnsLabel(){return `Columns ${state.visible.size}/${state.columns.length}`;}
   function syncColumns() {
     if($('gbpColumnsSummary'))$('gbpColumnsSummary').textContent=columnsLabel();
     document.querySelectorAll('[data-gbp-column]').forEach(control=>{control.checked=state.visible.has(control.dataset.gbpColumn);});
   }
-  function render() {
-    const input=state.input,key=input.report;
-    state.fresh=true;
-    let items=[...state.data];
-    if(['overview','performance','locations'].includes(key)&&$('gbpThreshold').value!=='') {
-      const metric=$('gbpThresholdMetric').value,threshold=Number($('gbpThreshold').value),op=$('gbpThresholdOp').value;
-      items=items.filter(item=>{const n=periodTotals(item.current)[metric];return n!=null&&(op==='gte'?n>=threshold:n<=threshold);});
-    }
-    const loaded=state.data.length,asked=state.selectedCount||loaded,complete=!state.errors.length&&loaded===asked;
-    runChips(input,`${loaded} of ${asked}`);
-    let html=`<div class="gbp-coverage${complete?'':' is-partial'}">`
-      +`<span class="gbp-coverage-mark" aria-hidden="true">${complete?'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M20 6L9 17l-5-5"></path></svg>':'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 8v5"></path><path d="M12 16.5v.01"></path><circle cx="12" cy="12" r="9"></circle></svg>'}</span>`
-      +`<strong>${complete?'Complete coverage':'Partial coverage'}</strong>`
-      +`<span>${e(loaded)} of ${e(asked)} locations${complete?' · every requested day returned':' · these totals are not a portfolio total'} · fetched ${e(new Date().toLocaleTimeString())} · ${e(input.timeZone)}</span>`
-      +`</div>`;
-    html+=`<div class="gbp-report-heading"><div><h4>${e(GBP_REPORTS.find(([id])=>id===key)[1])}</h4></div><span>${items.length} included / ${state.selectedCount} selected</span></div>`;
-    if(state.errors.length)html+=`<details class="gbp-warning" open><summary>Some locations could not load</summary>${state.errors.map(item=>`<p><strong>${e(item.location)}</strong> · ${e(item.error)}</p>`).join('')}</details>`;
-    if(!items.length) {
-      const blocked=state.errors[0];
-      $('gbpResult').innerHTML=html+(blocked
-        ?`<div class="gbp-empty-state"><h4>${e(GBP_REPORTS.find(([id])=>id===key)[1])} could not be loaded</h4><p>${e(blocked.error)}</p><ul><li>Check that this report's API is enabled in the Cloud project that owns your OAuth client: reviews, posts and media need the Google My Business API, search keywords need the Business Profile Performance API.</li><li>Reopen Settings and reconnect Google if the account recently changed.</li><li>If the message says the request never reached Google, reload the extension at chrome://extensions and run it again.</li></ul></div>`
-        :'<p class="gbp-empty">No rows matched the filters for the locations you selected.</p>');
-      return;
-    }
-    if(['overview','performance','locations'].includes(key)) {
-      const daily=combineDaily(items),previous=items.every(item=>item.previous)?combineDaily(items,'previous'):[],a=periodTotals({rows:daily,range:items[0].ranges.current}),b=periodTotals({rows:previous,range:items[0].ranges.previous});state.series={daily,previous};
-      html+=`<p class="gbp-caption">${e(items[0].ranges.current.startDate)} → ${e(items[0].ranges.current.endDate)}${items[0].ranges.previous?' · compared with '+e(items[0].ranges.previous.startDate)+' → '+e(items[0].ranges.previous.endDate):''}</p>`;
-      html+=`<div class="gbp-kpis" role="group" aria-label="Choose the charted metric">${['impressions','website','calls','directions'].map(metric=>{
-        const on=state.chart===metric,tone=trend(a[metric],b[metric]);
-        const note=input.comparison==='none'
-          ?`<small class="gbp-kpi-note">${on?'Charted below':'Show trend'}</small>`
-          :`<small class="gbp-kpi-note is-${tone}">${tone==='up'?CARET_UP:tone==='down'?CARET_DOWN:''}${e(change(a[metric],b[metric]))}</small>`;
-        return `<button class="gbp-kpi${on?' is-charted':''}" data-anim="kpi" data-gbp-metric="${metric}" type="button" aria-pressed="${on}"><span>${e(GBP_LABELS[metric])}</span><strong>${e(format(a[metric]))}</strong>${note}${sparkline(daily,metric)}</button>`;
-      }).join('')}</div>`;
-      html+='<div id="gbpChart"></div>';
-      html+='<p class="gbp-caption">— means unavailable or incomplete coverage. Totals require every requested day for each metric. Grouped tables sum available daily values.</p>';
-      const insights=attention(items);
-      if(insights.length)html+=`<section class="gbp-attention"><div class="gbp-attention-head"><h4>Needs investigation</h4><span class="gbp-pill">${insights.length} ${insights.length===1?'finding':'findings'}</span><span class="gbp-caption">Rules are visible and deterministic</span></div><div class="gbp-finding-grid">${insights.map(item=>`<article class="gbp-finding${item.kind==='Performance'?' is-down':''}" data-anim="finding"><span class="gbp-finding-kind">${e(item.kind)}</span><h5>${e(item.location)}</h5><p>${e(item.text)}</p></article>`).join('')}</div></section>`;
-      state.rows=items.map(item=>({name:item.location.title,locationName:item.location.name,storeCode:item.location.storeCode||'',...periodTotals(item.current),previous:item.previous?periodTotals(item.previous):{},change:change(periodTotals(item.current).impressions,item.previous?periodTotals(item.previous).impressions:null)}));
-      state.columns=columns([['name','Location'],['storeCode','Store code'],...Object.entries(GBP_LABELS).map(([metric,label])=>[metric,label,'number']),...(input.comparison==='none'?[]:[['change','Impression change']])]);
-      if(key==='performance')state.rows=groupDaily(daily,$('gbpGrainSelect').value);
-      if(key==='performance')state.columns=columns([['date','Period'],...Object.entries(GBP_LABELS).map(([metric,label])=>[metric,label,'number'])]);
-    }else if(key==='keywords') {
-      const brand=$('gbpBrandTerms').value.split(',').map(value=>value.trim().toLowerCase()).filter(Boolean),text=$('gbpKeywordText').value.toLowerCase(),exclude=$('gbpKeywordExclude').value.toLowerCase();
-      state.rows=items.flatMap(item=>item.keywords.map(row=>{
-        const index=item.months.indexOf(row.month),priorMonth=item.priorMonths?.[index];const prev=item.previousKeywords?.find(previous=>previous.month===priorMonth&&previous.keyword===row.keyword);
-        const isBrand=brand.length?brand.some(term=>row.keyword.includes(term)):null;
-        return {name:item.location.title,locationName:item.location.name,...row,impressions:row.type==='threshold'?`<${row.value}`:row.value??'Unavailable',brand:isBrand==null?'Unclassified':isBrand?'Brand':'Nonbrand',previous:prev?prev.type==='threshold'?`<${prev.value}`:prev.value:'Unavailable',change:row.type==='exact'&&prev?.type==='exact'?preciseChange(row.value,prev.value):'Unavailable'};
-      })).filter(row=>(!text||row.keyword.includes(text))&&(!exclude||!row.keyword.includes(exclude))&&(!$('gbpKeywordType').value||row.type===$('gbpKeywordType').value)&&(!$('gbpBrandFilter').value||row.brand===$('gbpBrandFilter').value));
-      html+=`<p class="gbp-caption">${e(input.monthStart)} → ${e(input.monthEnd)} · monthly data · brand labels use your rules</p><div class="gbp-kpis">${summary('Keyword rows',format(state.rows.length))}${summary('Exact values',format(state.rows.filter(row=>row.type==='exact').length))}${summary('Below threshold',format(state.rows.filter(row=>row.type==='threshold').length),'Never included as exact counts')}</div>`;
-      state.columns=columns([['name','Location'],['month','Month'],['keyword','Search keyword'],['impressions','Impressions'],['brand','Classification'],...(input.monthComparison==='none'?[]:[['previous','Previous month value'],['change','Change']])]);
-    }else if(key==='reviews') {
-      const all=items.flatMap(item=>item.reviews.rows.map(row=>({...row,name:item.location.title,locationName:item.location.name,accountName:item.location.accountName})));
-      const filter={rating:$('gbpRating').value,reply:$('gbpReplyFilter').value,comment:$('gbpCommentFilter').value,text:$('gbpReviewText').value,dateField:$('gbpReviewDate').value};
-      const range=$('gbpReviewScope').value==='all'?null:items[0].ranges.current;
-      let rows=filterReviews(all,filter,range,input.timeZone);
-      const age=$('gbpReviewAge').value;if(age!=='')rows=rows.filter(row=>!row.reviewReply?.comment&&(Date.now()-new Date(row.createTime))/86400000>=Number(age));
-      const a=reviewSummary(rows);let count=0,weighted=0,weight=0;
-      for(const item of items){const n=item.reviews.totalReviewCount;if(n!=null)count+=n;if(n>0&&item.reviews.averageRating!=null){weighted+=n*item.reviews.averageRating;weight+=n;}}
-      html+=`<div class="gbp-kpis">${summary('Matching reviews',format(a.count))}${summary('Matching average',format(a.rating),'Currently retrievable records')}${summary('Unanswered',format(a.unreplied))}${summary('Current weighted rating',format(weight?weighted/weight:null),`API all-time count: ${format(count)}`)}</div>`;
-      if(input.comparison!=='none'&&range){const previous=reviewSummary(filterReviews(all,filter,items[0].ranges.previous,input.timeZone));html+=`<p class="gbp-caption">Matching review count: ${e(change(a.count,previous.count))} vs previous period. Both periods use current review/reply state.</p>`;}
-      html+=`<div class="gbp-distribution" aria-label="Rating distribution">${a.distribution.map(row=>`<span>${row.star}★ <strong>${row.count}</strong></span>`).join('')}</div>`;
-      state.rows=rows.map(row=>({...row,rating:stars(row),reviewer:row.reviewer?.displayName||'Anonymous',reply:row.reviewReply?.comment||'',created:row.createTime,updated:row.updateTime}));
-      state.columns=columns([['name','Location'],['rating','Stars','number'],['reviewer','Reviewer'],['comment','Review'],['reply','Reply'],['created','Created'],['updated','Updated']]);
-    }else if(key==='audit') {
-      const findings=attention(items);
-      html+=`<div class="gbp-kpis">${summary('Profiles checked',items.length)}${summary('Checklist findings',findings.reduce((n,item)=>n+1,0),'Locations with applicable missing fields')}</div><p class="gbp-caption">Extension checklist, equal weights. Applicability needs category review; this is not a Google ranking score.</p>`;
-      state.rows=items.map(item=>({name:item.location.title,locationName:item.location.name,score:item.audit.score,missing:item.audit.missing.map(check=>check.label).join(', ')||'None',status:item.audit.profile.openInfo?.status||'Unavailable',changes:item.audit.googleChanges?.diffMask||'None returned',access:item.audit.capabilities.filter(cap=>!cap.ok).map(cap=>cap.key).join(', ')||'All requested reads available'}));
-      state.columns=columns([['name','Location'],['score','Checklist %','number'],['missing','Missing fields'],['status','Open status'],['changes','Google changes'],['access','Unavailable capabilities']]);
-    }else if(key==='content') {
-      const type=$('gbpContentType').value,needle=$('gbpContentText').value.toLowerCase();
-      state.rows=items.flatMap(item=>[...(item.content.posts||[]).map(post=>({name:item.location.title,locationName:item.location.name,kind:'Post',type:post.topicType,state:post.state||'',text:post.summary||'',date:post.createTime,link:post.searchUrl||post.callToAction?.url||'',raw:post})),...(item.content.media||[]).map(media=>({name:item.location.title,locationName:item.location.name,kind:'Media',type:media.locationAssociation?.category||media.mediaFormat,state:'Inventory',text:media.description||'',date:media.createTime,link:media.googleUrl||media.sourceUrl||'',raw:media}))]).filter(row=>(!type||row.kind===type)&&(!needle||`${row.text} ${row.type}`.toLowerCase().includes(needle))&&(!$('gbpContentState').value||row.state.toLowerCase().includes($('gbpContentState').value.toLowerCase())));
-      if($('gbpContentDates').checked){const range=dates(input).current;state.rows=state.rows.filter(row=>row.date&&row.date.slice(0,10)>=range.startDate&&row.date.slice(0,10)<=range.endDate);}
-      const posts=state.rows.filter(row=>row.kind==='Post'),media=state.rows.filter(row=>row.kind==='Media');
-      const newest=state.rows.map(row=>row.date).filter(Boolean).sort().pop();
-      html+=`<div class="gbp-kpis">${summary('Inventory records',format(state.rows.length))}${summary('Posts',format(posts.length))}${summary('Photos and media',format(media.length))}${summary('Most recent',newest?newest.slice(0,10):'—','Created date returned by Google')}</div>`;
-      html+=items.flatMap(item=>item.content.capabilities.filter(cap=>!cap.ok).map(cap=>`<p class="gbp-warning">${e(item.location.title)} · ${e(cap.key)}: ${e(cap.error)}</p>`)).join('');
-      const cards=[...state.rows].sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))).slice(0,12);
-      if(cards.length)html+=`<section class="gbp-content"><div class="gbp-attention-head"><h4>Most recent first</h4><span class="gbp-pill">${cards.length} of ${state.rows.length} shown</span><span class="gbp-caption">Every record stays in the table below</span></div><div class="gbp-content-grid">${cards.map(row=>{
-        const image=row.kind==='Media'&&/^https:\/\//.test(row.link||'')?row.link:'';
-        return `<article class="gbp-card" data-anim="finding">`
-          +(image?`<img class="gbp-card-shot" src="${e(image)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:`<span class="gbp-card-shot is-empty" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 5h16v14H4z"></path><path d="M4 15l4-4 4 4 3-3 5 5"></path></svg></span>`)
-          +`<div class="gbp-card-body">`
-            +`<div class="gbp-card-top"><span class="gbp-card-kind${row.kind==='Media'?' is-media':''}">${e(row.kind)}</span><span class="gbp-card-type">${e(row.type||'—')}</span></div>`
-            +`<p class="gbp-card-text">${e(row.text||'No description returned')}</p>`
-            +`<div class="gbp-card-foot"><span>${e(row.name)}</span><span>${e(row.date?row.date.slice(0,10):'—')}</span>${row.state?`<span class="gbp-card-state">${e(row.state)}</span>`:''}</div>`
-          +`</div></article>`;
-      }).join('')}</div></section>`;
-      state.columns=columns([['name','Location'],['kind','Kind'],['type','Type'],['state','Status'],['text','Description'],['date','Created'],['link','URL']]);
-    }
-    state.visible=new Set(state.columns.filter(col=>!['overview','performance','locations'].includes(key)||['name','storeCode','date','impressions','website','calls','directions','change'].includes(col.key)).map(col=>col.key));
-    state.defaultVisible=new Set(state.visible);
-    html+=`<div class="gbp-table-toolbar">`
-      +`<label class="gbp-search" for="gbpTableSearch"><span>Find in report</span><input id="gbpTableSearch" type="search" placeholder="Filter the rows below" value="${e(state.search)}"></label>`
-      +`<label class="gbp-rows" for="gbpPageSize"><span>Rows</span>${select('gbpPageSize',[['25','25'],['50','50'],['100','100']])}</label>`
-      +`<details class="gbp-columns"><summary id="gbpColumnsSummary">${columnsLabel()}</summary>`
-        +`<div class="gbp-columns-panel">`
-          +`<p class="gbp-caption">Every field Google returned for this report. Tick one to add it to the table and to anything you copy out of it; the hidden ones are still fetched, so nothing re-runs.</p>`
-          +`<div class="gbp-columns-list">${state.columns.map(col=>`<label><input type="checkbox" data-gbp-column="${e(col.key)}" ${state.visible.has(col.key)?'checked':''}> ${e(col.label)}</label>`).join('')}</div>`
-          +`<div class="gbp-actions"><button id="gbpColumnsAll" class="btn-top" type="button">Show all</button><button id="gbpColumnsReset" class="btn-top" type="button">Reset to default</button></div>`
-        +`</div></details>`
-      +`</div>`
-      +`<div id="gbpTable"></div>`
-      +`<div class="gbp-pager"><button id="gbpPrev" type="button" class="btn-top">Previous</button><span id="gbpPageLabel"></span><button id="gbpNext" type="button" class="btn-top">Next</button></div>`
-      +`<p class="gbp-caption">Searching filters rows only, never the totals above. Report data is kept for this browser session and cleared on sign-out or account changes.</p>`;
-    $('gbpResult').innerHTML=html;
-    // A media URL Google returns can expire or be blocked; fall back to the
-    // placeholder rather than leaving a broken image in the card.
-    $('gbpResult').querySelectorAll('img.gbp-card-shot').forEach(image=>{
-      image.addEventListener('error',()=>{image.classList.add('is-broken');},{once:true});
-    });
-    reveal();
+  // Every column Google returned, kept beside the summary views.
+  function tableTab(label='Full table') {
+    return {key:'table',label,count:state.rows.length,open:mountTable,controls:'',html:`<div class="gbp-table-toolbar">`
+      +`<input id="gbpTableSearch" type="search" placeholder="Find a row" aria-label="Find a row" value="${e(state.search)}">`
+      +`<details class="gbp-columns"><summary id="gbpColumnsSummary">${columnsLabel()}</summary><div class="gbp-columns-panel"><div class="gbp-columns-list">${state.columns.map(col=>`<label><input type="checkbox" data-gbp-column="${e(col.key)}" ${state.visible.has(col.key)?'checked':''}> ${e(col.label)}</label>`).join('')}</div><div class="gbp-actions"><button id="gbpColumnsAll" class="rk-link" type="button">Show all</button><button id="gbpColumnsReset" class="rk-link" type="button">Reset</button></div></div></details>`
+      +`<label for="gbpPageSize">Rows ${select('gbpPageSize',[['25','25'],['50','50'],['100','100']])}</label></div>`
+      +`<div id="gbpTable"></div><div class="gbp-pager"><button id="gbpPrev" type="button" class="rk-link">Previous</button><span id="gbpPageLabel"></span><button id="gbpNext" type="button" class="rk-link">Next</button></div>`};
+  }
+  function mountTable() {
+    if(!$('gbpTable'))return;
     document.querySelectorAll('[data-gbp-column]').forEach(control=>control.onchange=()=>{if(control.checked)state.visible.add(control.dataset.gbpColumn);else if(state.visible.size>1)state.visible.delete(control.dataset.gbpColumn);else control.checked=true;syncColumns();renderTable();});
     $('gbpColumnsAll').onclick=()=>{state.visible=new Set(state.columns.map(col=>col.key));syncColumns();renderTable();};
     $('gbpColumnsReset').onclick=()=>{state.visible=new Set(state.defaultVisible);syncColumns();renderTable();};
-    $('gbpTableSearch').addEventListener('input',event=>{state.search=event.target.value;state.page=0;renderTable();});
-    $('gbpPageSize').value=String(state.pageSize);$('gbpPageSize').addEventListener('change',event=>{state.pageSize=Number(event.target.value);state.page=0;renderTable();});
+    $('gbpTableSearch').oninput=event=>{state.search=event.target.value;state.page=0;renderTable();};
+    $('gbpPageSize').value=String(state.pageSize);$('gbpPageSize').onchange=event=>{state.pageSize=Number(event.target.value);state.page=0;renderTable();};
     $('gbpPrev').onclick=()=>{state.page--;renderTable();};$('gbpNext').onclick=()=>{state.page++;renderTable();};
-    document.querySelectorAll('[data-gbp-metric]').forEach(button=>button.onclick=()=>{state.chart=button.dataset.gbpMetric;syncKpis();renderChart();});
-    if(state.series&&['overview','performance','locations'].includes(key))renderChart();
     renderTable();
+  }
+  function setTable(list,hidden=[]) {
+    state.columns=columns(list);
+    state.visible=new Set(state.columns.filter(col=>!hidden.includes(col.key)).map(col=>col.key));
+    state.defaultVisible=new Set(state.visible);
+  }
+  const metricColumn=metric=>({key:metric,label:GBP_LABELS[metric],format:number});
+  const inspectAction=label=>({label,attribute:'data-gbp-inspect'});
+  function attentionTab(items) {
+    const insights=attention(items);
+    if(!insights.length)return [];
+    return [{key:'attention',label:'Needs attention',count:insights.length,controls:'',html:`<div class="gbp-finding-grid">${insights.map(item=>`<article class="gbp-finding${item.kind==='Performance'?' is-down':''}"><span class="gbp-finding-kind">${e(item.kind)}</span><h5>${e(item.location)}</h5><p>${e(item.text)}</p></article>`).join('')}</div>`}];
+  }
+  function dailySpec(input,items) {
+    const key=input.report,compared=items.every(item=>item.previous);
+    const daily=combineDaily(items),previous=compared?combineDaily(items,'previous'):[];
+    const a=periodTotals({rows:daily,range:items[0].ranges.current}),b=compared?periodTotals({rows:previous,range:items[0].ranges.previous}):{};
+    state.series={daily,previous};
+    const short={search:'On Search',maps:'On Maps',mobile:'On mobile',desktop:'On desktop'};
+    const tile=(metric,mini)=>({key:metric,mini,label:short[metric]||GBP_LABELS[metric],value:format(a[metric]),colour:COLOUR,delta:compared?kit.change(a[metric],b[metric]):null,was:compared?format(b[metric]):'',spark:daily.map(row=>row[metric])});
+    const lead=['impressions','website','calls','directions'];
+    const rest=['search','maps','mobile','desktop','bookings','menu'].filter(metric=>a[metric]!=null);
+    const series=Object.fromEntries([...lead,...rest].map(metric=>[metric,{label:GBP_LABELS[metric],colour:COLOUR,format:number,values:daily.map(row=>row[metric]),prev:previous.length?daily.map((_,index)=>previous[index]?.[metric]??null):null}]));
+    const locations=items.map(item=>({key:item.location.name,label:item.location.title,sub:item.location.storeCode||'',values:periodTotals(item.current),prev:item.previous?periodTotals(item.previous):null}));
+    state.rows=key==='performance'?groupDaily(daily,$('gbpGrainSelect').value):items.map(item=>{const now=periodTotals(item.current),before=item.previous?periodTotals(item.previous):{};return {name:item.location.title,locationName:item.location.name,storeCode:item.location.storeCode||'',...now,previous:before,change:change(now.impressions,before.impressions??null)};});
+    const metrics=Object.entries(GBP_LABELS).map(([metric,label])=>[metric,label,'number']);
+    const extra=metrics.map(([metric])=>metric).filter(metric=>!lead.includes(metric));
+    setTable(key==='performance'?[['date','Period'],...metrics]:[['name','Location'],['storeCode','Store code'],...metrics,...(input.comparison==='none'?[]:[['change','Impression change']])],extra);
+    const actions=lead.slice(1).reduce((sum,metric)=>sum+(a[metric]||0),0),before=lead.slice(1).reduce((sum,metric)=>sum+(b[metric]||0),0);
+    const moved=compared&&a.impressions!=null?kit.change(a.impressions,b.impressions,{digits:0}):null;
+    const text=a.impressions==null?'Google has not returned every day in this range yet, so totals are incomplete.'
+      :`Your ${items.length===1?'profile was':'profiles were'} seen ${plural(a.impressions,'time')}${moved?.direction&&moved.text!=='New'?`, ${moved.direction>0?'up':'down'} ${moved.text}`:''}, and people took ${plural(actions,'action')}${compared&&before&&before!==actions?` (${format(before)} before)`:''}.`;
+    const highlights=compared?locations.map(row=>({row,size:(row.values.impressions||0)-(row.prev?.impressions||0)})).filter(item=>item.size).sort((x,y)=>Math.abs(y.size)-Math.abs(x.size)).slice(0,3).map(({row,size})=>({label:row.label,tab:'locations',row:row.key,delta:{text:plural(Math.abs(size),'impression'),direction:size>0?1:-1,tone:size>0?'good':'bad'}})):[];
+    const seen=[['mobileSearch','Search on mobile','#1fae5c'],['desktopSearch','Search on desktop','#146b3b'],['mobileMaps','Maps on mobile','#4a8fe7'],['desktopMaps','Maps on desktop','#2b5c9c']];
+    const table=tableTab(key==='performance'?`By ${{daily:'day',weekly:'week',monthly:'month',weekday:'weekday'}[$('gbpGrainSelect').value]}`:'Full table');
+    const locationsTab={key:'locations',label:'Locations',heading:'Location',noun:'locations',primary:'impressions',count:locations.length,colour:COLOUR,columns:lead.map(metricColumn),rows:locations,action:inspectAction('View profile and edit')};
+    return {
+      context:`${spanOf(items[0].ranges.current)}${items[0].ranges.previous?`, compared with ${spanOf(items[0].ranges.previous)}`:''}`,
+      insight:{text,tone:moved?.tone||'neutral'},highlights:locations.length>1?highlights:[],
+      tiles:[...lead.map(metric=>tile(metric)),...rest.map(metric=>tile(metric,true))],
+      chart:{axis:daily.map(row=>row.date),series,note:daily.some(row=>row.impressions==null)?'A gap means Google has not returned that day for every location.':''},
+      split:{title:'Where people saw you',format:number,parts:seen.map(([metric,label,colour])=>({key:metric,label,colour,value:a[metric]||0,fixed:true}))},
+      explorer:{tabs:key==='performance'?[table,locationsTab,...attentionTab(items)]:[locationsTab,...attentionTab(items),table]}
+    };
+  }
+  function keywordSpec(input,items) {
+    const brand=$('gbpBrandTerms').value.split(',').map(value=>value.trim().toLowerCase()).filter(Boolean),text=$('gbpKeywordText').value.toLowerCase(),exclude=$('gbpKeywordExclude').value.toLowerCase();
+    const compared=input.monthComparison!=='none';
+    state.rows=items.flatMap(item=>item.keywords.map(row=>{
+      const index=item.months.indexOf(row.month),priorMonth=item.priorMonths?.[index];const prev=item.previousKeywords?.find(previous=>previous.month===priorMonth&&previous.keyword===row.keyword);
+      const isBrand=brand.length?brand.some(term=>row.keyword.includes(term)):null;
+      return {name:item.location.title,locationName:item.location.name,...row,exact:row.type==='exact'?Number(row.value):null,exactBefore:prev?.type==='exact'?Number(prev.value):null,impressions:row.type==='threshold'?`<${row.value}`:row.value??'Unavailable',brand:isBrand==null?'Unclassified':isBrand?'Brand':'Nonbrand',previous:prev?prev.type==='threshold'?`<${prev.value}`:prev.value:'Unavailable',change:row.type==='exact'&&prev?.type==='exact'?preciseChange(row.value,prev.value):'Unavailable'};
+    })).filter(row=>(!text||row.keyword.includes(text))&&(!exclude||!row.keyword.includes(exclude))&&(!$('gbpKeywordType').value||row.type===$('gbpKeywordType').value)&&(!$('gbpBrandFilter').value||row.brand===$('gbpBrandFilter').value));
+    setTable([['name','Location'],['month','Month'],['keyword','Search keyword'],['impressions','Impressions'],['brand','Classification'],...(compared?[['previous','Previous month value'],['change','Change']]:[])]);
+    // One line per phrase. "Fewer than 15" is never counted as a number.
+    const phrases=new Map();
+    for(const row of state.rows) {
+      const item=phrases.get(row.keyword)||{key:row.keyword,label:row.keyword,total:null,before:0,known:true,places:new Set(),limit:0,brand:row.brand};
+      if(row.exact!=null)item.total=(item.total||0)+row.exact;else item.limit=Math.max(item.limit,Number(row.value)||0);
+      if(row.exactBefore==null)item.known=false;else item.before+=row.exactBefore;
+      item.places.add(row.name);phrases.set(row.keyword,item);
+    }
+    const rows=[...phrases.values()].map(item=>({key:item.key,label:item.label,facet:item.total==null?'few':'exact',values:{impressions:item.total,places:item.places.size},prev:compared&&item.known&&item.total!=null?{impressions:item.before,places:item.places.size}:null,
+      sub:item.total==null?`Fewer than ${item.limit||15} searches a month`:'',facts:[['Your classification',item.brand==='Unclassified'?'':item.brand],['Found at',[...item.places].slice(0,4).join(', ')]]}));
+    const exact=rows.filter(row=>row.facet==='exact').sort((x,y)=>y.values.impressions-x.values.impressions),few=rows.length-exact.length,sum=exact.reduce((total,row)=>total+row.values.impressions,0);
+    const kinds=['Brand','Nonbrand'].map(kind=>exact.filter(row=>phrases.get(row.key).brand===kind).reduce((total,row)=>total+row.values.impressions,0));
+    return {
+      context:`${input.monthStart===input.monthEnd?input.monthStart:`${input.monthStart} to ${input.monthEnd}`}, complete calendar months`,
+      insight:{text:exact.length?`“${exact[0].label}” showed your profile most, ${plural(exact[0].values.impressions,'time')}.`:rows.length?'Every search phrase was below the number Google reports exactly.':'No search phrases matched these filters.',tone:'neutral'},
+      tiles:[{key:'phrases',label:'Search phrases',value:format(rows.length),colour:COLOUR},{key:'sum',label:'Counted impressions',value:format(sum),sub:'From exact values only',colour:COLOUR},{key:'few',label:'Too few to count',value:format(few),sub:'Google shows only a limit',colour:COLOUR}],
+      split:kinds[0]+kinds[1]?{title:'Brand and nonbrand',note:'Uses your brand terms in Filters.',format:number,parts:[{key:'brand',label:'Brand',colour:'#1fae5c',value:kinds[0],fixed:true},{key:'nonbrand',label:'Nonbrand',colour:'#4a8fe7',value:kinds[1],fixed:true}]}:null,
+      explorer:{tabs:[{key:'phrases',label:'Search phrases',heading:'Search phrase',noun:'phrases',primary:'impressions',count:rows.length,colour:COLOUR,rows,columns:[metricColumn('impressions'),{key:'places',label:'Locations',format:number,sum:false,bar:false,delta:{better:'none'}}],emptyTitle:'No matching phrases',emptyText:'Clear the keyword filters or choose an earlier month.'},tableTab()]}
+    };
+  }
+  function reviewSpec(input,items) {
+    const all=items.flatMap(item=>item.reviews.rows.map(row=>({...row,name:item.location.title,locationName:item.location.name,accountName:item.location.accountName})));
+    const filter={rating:$('gbpRating').value,reply:$('gbpReplyFilter').value,comment:$('gbpCommentFilter').value,text:$('gbpReviewText').value,dateField:$('gbpReviewDate').value};
+    const everything=$('gbpReviewScope').value==='all',range=everything?null:items[0].ranges.current;
+    let list=filterReviews(all,filter,range,input.timeZone);
+    const age=$('gbpReviewAge').value;if(age!=='')list=list.filter(row=>!row.reviewReply?.comment&&(Date.now()-new Date(row.createTime))/86400000>=Number(age));
+    const a=reviewSummary(list),compared=input.comparison!=='none'&&!!range&&age==='';
+    const b=compared?reviewSummary(filterReviews(all,filter,items[0].ranges.previous,input.timeZone)):null;
+    let total=0,weighted=0,weight=0;
+    for(const item of items){const n=item.reviews.totalReviewCount;if(n!=null)total+=n;if(n>0&&item.reviews.averageRating!=null){weighted+=n*item.reviews.averageRating;weight+=n;}}
+    state.rows=list.map(row=>({...row,rating:stars(row),reviewer:row.reviewer?.displayName||'Anonymous',reply:row.reviewReply?.comment||'',created:row.createTime,updated:row.updateTime}));
+    setTable([['name','Location'],['rating','Stars','number'],['reviewer','Reviewer'],['comment','Review'],['reply','Reply'],['created','Created'],['updated','Updated']],['updated']);
+    const rows=state.rows.map((row,index)=>({key:String(index),label:row.comment||'Rating only, no comment',sub:`${row.reviewer} · ${row.name}`,facet:row.rating?String(row.rating):'',values:{rating:row.rating,reply:row.reply?'Replied':'No reply',created:String(row.created||'').slice(0,10)},prev:null,facts:[['Your reply',row.reply]]}));
+    const cols=[{key:'rating',label:'Stars',format:value=>`${value} ★`,sum:false,bar:false},{key:'reply',label:'Reply',text:true},{key:'created',label:'Date',text:true}];
+    const tab=(key,label,set,extra)=>({key,label,heading:'Review',noun:'reviews',primary:'created',count:set.length,columns:cols,rows:set,action:inspectAction('Read and reply'),emptyTitle:'No matching reviews',emptyText:'Choose a longer date range or clear the filters.',...extra});
+    const waiting=rows.filter(row=>row.values.reply==='No reply'),urgent=waiting.filter(row=>row.values.rating&&row.values.rating<=2).length;
+    const average=value=>value==null?'—':value.toFixed(1);
+    return {
+      context:everything?'Every review Google currently returns':`${spanOf(range)}${b?`, compared with ${spanOf(items[0].ranges.previous)}`:''}`,
+      insight:!a.count?{text:'No reviews matched this period and these filters.',tone:'neutral'}:{text:`${plural(a.count,'review')} averaging ${average(a.rating)} stars.${waiting.length?` ${format(waiting.length)} still ${waiting.length===1?'needs':'need'} a reply${urgent?`, ${urgent===waiting.length?'all':format(urgent)} of them 1 or 2 stars`:''}.`:' Every one has a reply.'}`,tone:urgent?'bad':waiting.length?'neutral':'good'},
+      tiles:[{key:'count',label:'Reviews',value:format(a.count),delta:b?kit.change(a.count,b.count):null,was:b?format(b.count):'',colour:COLOUR},{key:'rating',label:'Average rating',value:average(a.rating),delta:b?kit.change(a.rating,b.rating,{type:'absolute'}):null,was:b?average(b.rating):'',colour:COLOUR},{key:'waiting',label:'Without a reply',value:format(waiting.length),sub:a.count?`${Math.round(waiting.length/a.count*100)}% of reviews`:'',colour:COLOUR},{key:'all',label:'All-time rating',value:average(weight?weighted/weight:null),sub:`${format(total)} reviews on Google`,colour:COLOUR}],
+      split:{title:'Star ratings',note:'Select a rating to read those reviews.',tab:'reviews',parts:[...a.distribution].reverse().map(row=>({key:String(row.star),label:`${row.star} star${row.star===1?'':'s'}`,value:row.count,colour:STAR_COLOURS[row.star]}))},
+      explorer:{tabs:[tab('reviews','Reviews',rows),tab('waiting','Needs a reply',waiting,{emptyTitle:'Every review has a reply',emptyText:'Nothing is waiting in this period.'}),tableTab()]}
+    };
+  }
+  function contentSpec(input,items) {
+    const type=$('gbpContentType').value,needle=$('gbpContentText').value.toLowerCase();
+    state.rows=items.flatMap(item=>[...(item.content.posts||[]).map(post=>({name:item.location.title,locationName:item.location.name,kind:'Post',type:post.topicType,state:post.state||'',text:post.summary||'',date:post.createTime,link:post.searchUrl||post.callToAction?.url||'',raw:post})),...(item.content.media||[]).map(media=>({name:item.location.title,locationName:item.location.name,kind:'Media',type:media.locationAssociation?.category||media.mediaFormat,state:'',text:media.description||'',date:media.createTime,link:media.googleUrl||media.sourceUrl||'',raw:media}))]).filter(row=>(!type||row.kind===type)&&(!needle||`${row.text} ${row.type}`.toLowerCase().includes(needle))&&(!$('gbpContentState').value||row.state.toLowerCase().includes($('gbpContentState').value.toLowerCase())));
+    if($('gbpContentDates').checked){const range=dates(input).current;state.rows=state.rows.filter(row=>row.date&&row.date.slice(0,10)>=range.startDate&&row.date.slice(0,10)<=range.endDate);}
+    state.rows.sort((x,y)=>String(y.date||'').localeCompare(String(x.date||'')));
+    setTable([['name','Location'],['kind','Kind'],['type','Type'],['state','Status'],['text','Description'],['date','Created'],['link','URL']]);
+    const posts=state.rows.filter(row=>row.kind==='Post'),media=state.rows.filter(row=>row.kind==='Media'),newest=state.rows[0]?.date,newestPost=posts[0]?.date;
+    const age=newestPost?Math.floor((Date.now()-new Date(newestPost))/86400000):null;
+    const cards=state.rows.slice(0,state.cards||12);
+    const card=(row,index)=>{
+      const image=row.kind==='Media'&&/^https:\/\//.test(row.link||'')?row.link:'';
+      return `<button type="button" class="gbp-card" data-gbp-inspect="${index}">`
+        +(image?`<img class="gbp-card-shot" src="${e(image)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'')
+        +`<span class="gbp-card-body"><span class="gbp-card-top"><b>${e(row.kind==='Media'?'Photo':'Post')}</b>${e(words(row.type))}${row.state?` · ${e(words(row.state))}`:''}</span><span class="gbp-card-text">${e(row.text||'No description')}</span><span class="gbp-card-foot">${e(row.name)} · ${e(row.date?day(row.date):'no date')}</span></span></button>`;
+    };
+    return {
+      context:`Posts and photos Google currently returns for ${plural(items.length,'location')}`,
+      notices:items.flatMap(item=>item.content.capabilities.filter(cap=>!cap.ok).map(cap=>`${item.location.title}, ${cap.key}: ${cap.error}`)),
+      insight:{text:!state.rows.length?'No posts or photos matched these filters.':age==null?'No posts yet. A regular update keeps the profile active.':age<=0?'Your latest post went up today.':`Your latest post went up ${plural(age,'day')} ago.`,tone:age==null||age>30?'bad':'good'},
+      tiles:[{key:'posts',label:'Posts',value:format(posts.length),colour:COLOUR},{key:'media',label:'Photos and videos',value:format(media.length),colour:COLOUR},{key:'newest',label:'Most recent',value:newest?day(newest):'—',colour:COLOUR}],
+      explorer:{tabs:[{key:'cards',label:'Newest first',count:state.rows.length,controls:'',html:cards.length?`<div class="gbp-content-grid">${cards.map(card).join('')}</div>${cards.length<state.rows.length?`<div class="rk-foot"><span>${cards.length} of ${format(state.rows.length)}</span><button type="button" class="rk-link" data-gbp-more-cards>Show more</button></div>`:''}`:'<div class="rk-empty"><b>Nothing to show</b>Clear the filters, or add a post from a location’s profile.</div>'},
+        {key:'places',label:'Locations',heading:'Location',noun:'locations',primary:'posts',count:items.length,colour:COLOUR,columns:[{key:'posts',label:'Posts',format:number},{key:'media',label:'Photos',format:number}],rows:items.map(item=>({key:item.location.name,label:item.location.title,sub:item.location.storeCode||'',prev:null,values:{posts:(item.content.posts||[]).length,media:(item.content.media||[]).length}})),action:inspectAction('Add a post or photo')},tableTab()]}
+    };
+  }
+  const words=value=>{const text=String(value||'').replace(/_/g,' ').toLowerCase();return text.charAt(0).toUpperCase()+text.slice(1);};
+  function render() {
+    const input=state.input,key=input.report;
+    let items=[...state.data];
+    if(DAILY.includes(key)&&$('gbpThreshold').value!=='') {
+      const metric=$('gbpThresholdMetric').value,threshold=Number($('gbpThreshold').value),op=$('gbpThresholdOp').value;
+      items=items.filter(item=>{const n=periodTotals(item.current)[metric];return n!=null&&(op==='gte'?n>=threshold:n<=threshold);});
+    }
+    const loaded=state.data.length,asked=state.selectedCount||loaded,complete=!state.errors.length&&loaded===asked,name=GBP_REPORTS.find(([id])=>id===key)?.[1]||'Report';
+    // Partial coverage is stated before any figure, because the totals leave locations out.
+    const reasons=new Map();for(const item of state.errors)reasons.set(item.error,[...(reasons.get(item.error)||[]),item.location]);
+    $('gbpNotice').innerHTML=complete||!loaded&&reasons.size<2?'':`<details class="gbp-coverage is-partial"${loaded?'':' open'}><summary><strong>${loaded} of ${asked} locations loaded</strong><span>${loaded?'The totals leave out the rest.':'No figures to show.'}</span></summary>${[...reasons].map(([reason,places])=>`<p><strong>${e(places.slice(0,3).join(', '))}${places.length>3?` and ${places.length-3} more`:''}</strong><br>${e(reason)}</p>`).join('')}</details>`;
+    if(!items.length) {
+      const blocked=state.errors[0];
+      $('gbpReport').innerHTML=`<div class="rk"><div class="rk-empty"><b>${blocked?`${e(name)} could not be loaded`:'No locations matched'}</b>${blocked?`${e(blocked.error)}<br>If this mentions a disabled API, enable it in the Google Cloud project that owns your sign-in. If your account changed, reconnect Google in Settings.`:'The metric filter left no locations. Change it in Filters and select Update.'}<button type="button" class="rk-link" data-gbp-retry>Try again</button></div></div>`;
+      return;
+    }
+    state.page=0;
+    const spec=DAILY.includes(key)?dailySpec(input,items):key==='keywords'?keywordSpec(input,items):key==='reviews'?reviewSpec(input,items):contentSpec(input,items);
+    kit.render($('gbpReport'),{id:`gbp-${key}`,file:`business-profile-${key}`,...spec,context:`${items.length===1?items[0].location.title:plural(items.length,'location')} · ${spec.context}`});
+    $('gbpReport').querySelectorAll('img.gbp-card-shot').forEach(image=>image.addEventListener('error',()=>image.remove(),{once:true}));
+    mountTable();
   }
   function preciseChange(a,b){const n=BigInt(a),p=BigInt(b);if(!p)return n?'New · no baseline':'No change';const basis=(n-p)*10000n/p,absolute=basis<0n?-basis:basis;return `${basis>0n?'+':basis<0n?'-':''}${absolute/100n}.${String(absolute%100n).padStart(2,'0')}%`;}
   function groupDaily(rows,grain) {
@@ -389,78 +375,32 @@ export function createGbpUI({request,escape,getClient=()=>null,getIdentity=()=>'
     for(const row of rows){let key=row.date;if(grain==='monthly')key=key.slice(0,7);else if(grain==='weekday')key=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][new Date(row.date+'T00:00:00Z').getUTCDay()];else {const d=new Date(row.date+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);key=d.toISOString().slice(0,10);}if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
     return [...groups].map(([date,values])=>({date,...totals(values)}));
   }
-  function syncKpis() {
-    const compare=state.input?.comparison;
-    document.querySelectorAll('[data-gbp-metric]').forEach(button=>{
-      const on=button.dataset.gbpMetric===state.chart;
-      button.classList.toggle('is-charted',on);button.setAttribute('aria-pressed',String(on));
-      if(compare==='none'){const note=button.querySelector('.gbp-kpi-note');if(note)note.textContent=on?'Charted below':'Show trend';}
-    });
-  }
-  function renderChart() {
-    const target=$('gbpChart');if(!target)return;
-    const key=state.chart,current=state.series.daily,previous=state.series.previous;
-    const values=[...current,...previous].map(row=>row[key]).filter(n=>n!=null),max=Math.max(1,...values),n=Math.max(current.length,previous.length,2);
-    const width=780,height=196,left=52,right=10,top=16,base=170;
-    const niceMax=(()=>{const step=Math.pow(10,Math.floor(Math.log10(max)));const rounded=Math.ceil(max/step)*step;return rounded||1;})();
-    const x=index=>(left+index/(n-1)*(width-left-right)),y=value=>(base-value/niceMax*(base-top));
-    const ticks=[0,0.25,0.5,0.75,1].map(fraction=>({value:niceMax*fraction,y:y(niceMax*fraction)}));
-    const path=rows=>{const segments=[];let segment=[];rows.forEach((row,index)=>{if(row[key]==null){if(segment.length)segments.push(segment);segment=[];}else segment.push(`${x(index).toFixed(1)},${y(row[key]).toFixed(1)}`);});if(segment.length)segments.push(segment);return segments.map(points=>`<polyline points="${points.join(' ')}"/>`).join('');};
-    const labels=[0,Math.floor((n-1)/2),n-1].map(index=>({index,date:current[index]?.date||''})).filter(item=>item.date);
-    target.innerHTML=`<div class="gbp-chart-head"><div><h4>${e(GBP_LABELS[key])}, daily</h4><p class="gbp-caption">Gaps mean unavailable data; period lengths can differ.</p></div>${select('gbpChartMetric',Object.entries(GBP_LABELS))}</div>`
-      +`<div class="gbp-chart-plot">`
-      +`<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${e(GBP_LABELS[key])} daily trend for the current and previous period. Exact values are in the accessible table below.">`
-      +ticks.map(tick=>`<line class="gbp-gridline" x1="${left}" y1="${tick.y.toFixed(1)}" x2="${width-right}" y2="${tick.y.toFixed(1)}"></line>`).join('')
-      +ticks.map(tick=>`<text class="gbp-axis" x="${left-8}" y="${(tick.y+3.5).toFixed(1)}" text-anchor="end">${e(format(Math.round(tick.value)))}</text>`).join('')
-      +labels.map(item=>`<text class="gbp-axis" x="${Math.min(width-right-28,Math.max(left,x(item.index)-14)).toFixed(1)}" y="${height-6}">${e(item.date.slice(5))}</text>`).join('')
-      +`<g class="gbp-prior-line">${path(previous)}</g><g class="gbp-current-line" data-anim="line">${path(current)}</g>`
-      +`<g class="gbp-crosshair" hidden><line y1="${top}" y2="${base}"></line><circle r="4"></circle></g>`
-      +`<rect class="gbp-chart-hit" x="${left}" y="${top}" width="${width-left-right}" height="${base-top}" fill="transparent"></rect>`
-      +`</svg>`
-      +`<div class="gbp-tip" hidden></div>`
-      +`</div>`
-      +`<div class="gbp-chart-legend"><span class="gbp-legend-current">Current</span><span class="gbp-legend-prior">Previous</span><span>Peak ${e(format(max))}</span></div>`
-      +`<details><summary>Accessible daily values</summary><div class="gbp-table-wrap"><table><thead><tr><th scope="col">Day</th><th scope="col">Current date</th><th scope="col">Current value</th><th scope="col">Previous date</th><th scope="col">Previous value</th></tr></thead><tbody>${Array.from({length:n},(_,i)=>`<tr><td>${i+1}</td><td>${e(current[i]?.date||'—')}</td><td>${e(format(current[i]?.[key]))}</td><td>${e(previous[i]?.date||'—')}</td><td>${e(format(previous[i]?.[key]))}</td></tr>`).join('')}</tbody></table></div></details>`;
-    $('gbpChartMetric').value=key;$('gbpChartMetric').onchange=event=>{state.chart=event.target.value;syncKpis();renderChart();};
-    const svg=target.querySelector('svg'),hit=target.querySelector('.gbp-chart-hit'),cross=target.querySelector('.gbp-crosshair'),tip=target.querySelector('.gbp-tip');
-    const hide=()=>{cross.hidden=true;tip.hidden=true;};
-    hit.addEventListener('pointerleave',hide);
-    hit.addEventListener('pointermove',event=>{
-      const box=svg.getBoundingClientRect();
-      const ratio=(event.clientX-box.left)/box.width*width;
-      const index=Math.max(0,Math.min(n-1,Math.round((ratio-left)/(width-left-right)*(n-1))));
-      const row=current[index],prior=previous[index];
-      if(!row||row[key]==null){hide();return;}
-      cross.hidden=false;
-      cross.querySelector('line').setAttribute('x1',x(index).toFixed(1));
-      cross.querySelector('line').setAttribute('x2',x(index).toFixed(1));
-      cross.querySelector('circle').setAttribute('cx',x(index).toFixed(1));
-      cross.querySelector('circle').setAttribute('cy',y(row[key]).toFixed(1));
-      tip.hidden=false;
-      tip.style.left=`${Math.min(82,Math.max(4,(x(index)-left)/(width-left-right)*100))}%`;
-      tip.innerHTML=`<strong>${e(row.date)}</strong><span class="gbp-tip-current">Current <b>${e(format(row[key]))}</b></span>`
-        +(prior?`<span class="gbp-tip-prior">Previous <b>${e(format(prior[key]))}</b></span>`:'');
-    });
-    syncKpis();
-    reveal('line');
-  }
   function renderTable() {
+    if(!$('gbpTable'))return;
     const visible=state.columns.filter(col=>state.visible.has(col.key));
     let rows=state.rows.map((row,index)=>({...row,__index:index})).filter(row=>!state.search||state.columns.some(col=>String(row[col.key]??'').toLowerCase().includes(state.search.toLowerCase())));
     if(state.sort){const {key,direction}=state.sort;rows.sort((a,b)=>{if(a[key]==null)return b[key]==null?0:1;if(b[key]==null)return -1;return direction*(typeof a[key]==='number'?a[key]-b[key]:String(a[key]).localeCompare(String(b[key]),undefined,{numeric:true}));});}
     const pages=Math.max(1,Math.ceil(rows.length/state.pageSize));state.page=Math.max(0,Math.min(state.page,pages-1));const slice=rows.slice(state.page*state.pageSize,(state.page+1)*state.pageSize);
-    $('gbpTable').innerHTML=`<div class="gbp-table-wrap"><table><thead><tr>${visible.map(col=>`<th scope="col" aria-sort="${state.sort?.key===col.key?(state.sort.direction===1?'ascending':'descending'):'none'}"><button type="button" data-gbp-sort="${e(col.key)}">${e(col.label)} ${state.sort?.key===col.key?(state.sort.direction===1?'↑':'↓'):''}</button></th>`).join('')}<th scope="col">Details</th></tr></thead><tbody>${slice.map(row=>`<tr data-anim="row">${visible.map(col=>`<td class="${col.type==='number'?'gbp-number':''}">${e(col.type==='number'?format(row[col.key]):row[col.key]??'—')}</td>`).join('')}<td>${row.locationName?`<button class="gbp-detail-button" type="button" data-gbp-detail="${row.__index}">Open</button>`:'—'}</td></tr>`).join('')||`<tr><td colspan="${visible.length+1}">No matching rows.</td></tr>`}</tbody></table></div>`;
+    $('gbpTable').innerHTML=`<div class="gbp-table-wrap"><table><thead><tr>${visible.map(col=>`<th scope="col" aria-sort="${state.sort?.key===col.key?(state.sort.direction===1?'ascending':'descending'):'none'}"><button type="button" data-gbp-sort="${e(col.key)}">${e(col.label)} ${state.sort?.key===col.key?(state.sort.direction===1?'↑':'↓'):''}</button></th>`).join('')}<th scope="col">Details</th></tr></thead><tbody>${slice.map(row=>`<tr>${visible.map(col=>`<td class="${col.type==='number'?'gbp-number':''}">${e(col.type==='number'?format(row[col.key]):row[col.key]??'—')}</td>`).join('')}<td>${row.locationName?`<button class="gbp-detail-button" type="button" data-gbp-detail="${row.__index}">Open</button>`:'—'}</td></tr>`).join('')||`<tr><td colspan="${visible.length+1}">No matching rows.</td></tr>`}</tbody></table></div>`;
     $('gbpPageLabel').textContent=`${rows.length} rows · ${state.page+1}/${pages}`;$('gbpPrev').disabled=state.page===0;$('gbpNext').disabled=state.page===pages-1;
     document.querySelectorAll('[data-gbp-sort]').forEach(button=>button.onclick=()=>{state.sort={key:button.dataset.gbpSort,direction:state.sort?.key===button.dataset.gbpSort?-state.sort.direction:1};renderTable();});
     document.querySelectorAll('[data-gbp-detail]').forEach(button=>button.onclick=()=>inspect(state.rows[Number(button.dataset.gbpDetail)]));
-    if(state.fresh){state.fresh=false;revealRows();}
+  }
+  const scroller=()=>$('panelGbp')?.closest('.content');
+  function closeInspector(restore=true) {
+    const target=$('gbpInspector');if(!target||state.writeBusy)return;
+    const open=!target.hidden;
+    target.hidden=true;target.innerHTML='';$('gbpResult').hidden=false;
+    if(!open||!restore)return;
+    scroller()?.scrollTo({top:state.returnTo?.top||0});
+    if(state.returnTo?.focus?.isConnected)state.returnTo.focus.focus({preventScroll:true});
   }
   function inspect(row) {
     const item=state.data.find(item=>item.location.name===row.locationName),target=$('gbpInspector');if(!item)return;
     const location=item.audit?.profile||item.location;
-    let html=`<div class="gbp-inspector-head"><div><span class="eyebrow">Location details</span><h4>${e(location.title)}</h4><small>${e(location.name)}</small></div><button id="gbpCloseInspector" type="button" class="btn-top">Close</button></div>`;
+    let html=`<div class="gbp-inspector-head"><button id="gbpCloseInspector" type="button" class="rk-link">← Back to report</button><h4>${e(location.title)}</h4></div>`;
     if(location.metadata?.mapsUri){try{const uri=new URL(location.metadata.mapsUri);if(uri.protocol==='https:')html+=`<p><a href="${e(uri.href)}" target="_blank" rel="noopener noreferrer">Open business listing in Google Maps ↗</a></p>`;}catch{}}
-    if(row.reviewId){html+=`<p>${e(row.reviewer)} · ${row.rating}★ · ${e(row.created)}</p><blockquote>${e(row.comment||'No written comment')}</blockquote><p><strong>Current reply</strong></p><blockquote>${e(row.reply||'Unanswered')}</blockquote><button id="gbpReply" type="button" class="btn-top">Draft reply</button>`;}
+    if(row.reviewId){html+=`<p>${e(row.reviewer)} · ${row.rating??'No rating'} ★ · ${e(day(row.created))}</p><blockquote>${e(row.comment||'No written comment')}</blockquote>${row.reply?`<h5>Your reply</h5><blockquote>${e(row.reply)}</blockquote>`:''}<button id="gbpReply" type="button" class="btn-top">${row.reply?'Edit reply':'Write a reply'}</button>`;}
     else {
       html+=`<dl class="gbp-profile-list"><dt>Category</dt><dd>${e(location.categories?.primaryCategory?.displayName||'Unavailable')}</dd><dt>Website</dt><dd>${e(location.websiteUri||'Not supplied')}</dd><dt>Phone</dt><dd>${e(location.phoneNumbers?.primaryPhone||'Not supplied')}</dd><dt>Hours</dt><dd>${e(location.regularHours?.periods?.map(period=>`${period.openDay} ${period.openTime?.hours||0}:${String(period.openTime?.minutes||0).padStart(2,'0')} → ${period.closeDay} ${period.closeTime?.hours||0}:${String(period.closeTime?.minutes||0).padStart(2,'0')}`).join(' · ')||'Not supplied')}</dd><dt>Address / service area</dt><dd>${e(location.storefrontAddress?Object.values(location.storefrontAddress).flat().join(', '):JSON.stringify(location.serviceArea||{}))}</dd></dl>`;
       if(item.audit){
@@ -472,12 +412,13 @@ export function createGbpUI({request,escape,getClient=()=>null,getIdentity=()=>'
       html+='<div class="gbp-actions"><button id="gbpNewPost" class="btn-top" type="button">Draft post</button><button id="gbpEditProfile" class="btn-top" type="button">Edit profile field</button><button id="gbpAddPhoto" class="btn-top" type="button">Add photo by URL</button></div>';
     }
     html+='<div id="gbpDraft"></div>';
-    target.innerHTML=html;target.hidden=false;
+    state.returnTo={top:scroller()?.scrollTop||0,focus:document.activeElement};
+    target.innerHTML=html;target.hidden=false;$('gbpResult').hidden=true;
     if(typeof target.animate==='function'&&!calm())target.animate([{opacity:0,transform:'translateY(16px)'},{opacity:1,transform:'none'}],{duration:240,easing:ENTER,fill:'backwards'});
-    $('gbpCloseInspector').onclick=()=>{if(!state.writeBusy){target.hidden=true;target.innerHTML='';}};
+    $('gbpCloseInspector').onclick=()=>closeInspector();
     $('gbpReply')?.addEventListener('click',()=>draft(item,'reply',row));$('gbpNewPost')?.addEventListener('click',()=>draft(item,'post'));$('gbpEditProfile')?.addEventListener('click',()=>draft(item,'profile'));
     $('gbpAddPhoto')?.addEventListener('click',()=>draft(item,'media'));
-    target.scrollIntoView({behavior:'smooth',block:'start'});$('gbpCloseInspector').focus();
+    scroller()?.scrollTo({top:0});$('gbpCloseInspector').focus({preventScroll:true});
   }
   function draft(item,action,row={}) {
     if(state.writeBusy)return;
@@ -513,78 +454,100 @@ export function createGbpUI({request,escape,getClient=()=>null,getIdentity=()=>'
         state.writeBusy=true;const submit=$('gbpSubmitWrite'),note=$('gbpWriteStatus');submit.disabled=true;
         target.querySelectorAll('input,textarea,select,button').forEach(el=>el.disabled=true);note.textContent='Submitting…';
         try {
-          const accepted=await request('gbpWrite',payload);if(identity!==getIdentity())return;note.textContent='Google accepted the change. Refresh the report to verify its current state.';state.stale=true;status('Google accepted the change. Run the report again to refresh results.');
+          const accepted=await request('gbpWrite',payload);if(identity!==getIdentity())return;note.textContent='Google accepted the change. It can take a few minutes to appear on the profile.';state.stale=true;status('Google accepted the change. Run the report again to refresh results.');
           if(action==='profile'){if(item.audit)item.audit.profile=accepted;Object.assign(item.location,accepted);}
-          if(action==='reply'){row.reply=value;row.reviewReply={comment:value};const original=item.reviews?.rows.find(review=>review.reviewId===row.reviewId);if(original)original.reviewReply={comment:value};renderTable();}
+          if(action==='reply'){row.reply=value;row.reviewReply={comment:value};const original=item.reviews?.rows.find(review=>review.reviewId===row.reviewId);if(original)original.reviewReply={comment:value};render();}
         }catch(error){note.textContent=error.message;}
         finally{state.writeBusy=false;const close=$('gbpCloseInspector');if(close)close.disabled=false;}
       };
     };
   }
-  function reset(){state.loadToken++;state.runToken++;state.discovery=null;state.loading=false;state.busy=false;state.data=[];state.rows=[];state.series=null;state.errors=[];state.selection.clear();state.restoredSelection=null;void clearRun();if(!$('gbpAccount'))return;setReport('overview');setSetup(true);runChips(null);$('gbpAccountChip').hidden=true;$('gbpAccount').innerHTML=option('','Reconnect Google to load');$('gbpLocations').innerHTML='';$('gbpSelectedChips').innerHTML='';$('gbpProgress').hidden=true;renderSelection();$('gbpResult').innerHTML='';$('gbpInspector').innerHTML='';$('gbpInspector').hidden=true;status('Connect Google, then reload accounts and locations.');buttons();}
-  function applyClient(client){if(!$('gbpMappingNote'))return;invalidate();const matches=!client?.gbpGoogleIdentity||client.gbpGoogleIdentity===getIdentity();fillLocations(matches?client?.gbpLocationNames||[]:[]);$('gbpMappingNote').textContent=client?`Client: ${client.name} · ${matches?(client.gbpLocationNames?.length||0)+' mapped locations':'mapping belongs to another Google account'}`:'Select a saved client to map these locations.';}
+  function reset(){state.loadToken++;state.runToken++;state.discovery=null;state.loading=false;state.busy=false;state.data=[];state.rows=[];state.series=null;state.errors=[];state.selection.clear();state.restoredSelection=null;void clearRun();if(!$('gbpAccount'))return;setReport('overview');$('gbpAccount').innerHTML=option('','Reconnect Google to load');$('gbpLocations').innerHTML='';$('gbpSelectedChips').innerHTML='';$('gbpProgress').hidden=true;renderSelection();state.writeBusy=false;clearReport();status('Connect Google to load your locations.');buttons();}
+  function clearReport(){$('gbpNotice').innerHTML='';$('gbpReport').innerHTML='';closeInspector(false);syncHint();}
+  function applyClient(client){if(!$('gbpMappingNote'))return;
+    // Another client's figures must not stay on screen.
+    const cleared=state.data.length>0;
+    const matches=!client?.gbpGoogleIdentity||client.gbpGoogleIdentity===getIdentity(),mapped=matches?client?.gbpLocationNames||[]:[],same=mapped.length===state.selection.size&&mapped.every(name=>state.selection.has(name));
+    if(state.data.length&&(client?.id||null)!==state.clientId&&!same){state.runToken++;state.busy=false;state.data=[];state.rows=[];state.errors=[];state.stale=false;void clearRun();clearReport();}
+    state.clientId=client?.id||null;
+    // Same locations: the report on screen is still the right one.
+    if(!same||!state.data.length)invalidate();
+    fillLocations(mapped);
+    if(cleared&&!state.data.length){
+      const count=selected().length;status('');
+      $('gbpReport').innerHTML=`<div class="rk"><div class="rk-empty"><b>${client?`${e(client.name)} is selected`:'No client selected'}</b>${count?`${plural(count,'location')} ready. Select Run to load the report.`:'Choose locations, then select Run.'}</div></div>`;
+      syncHint();
+    }$('gbpMappingNote').textContent=client?matches?`${client.name}: ${client.gbpLocationNames?.length||0} saved`:`${client.name} is saved with another Google account`:'Choose a client to save this selection.';}
   function mount() {
     const panel=$('panelGbp');if(!panel)return;
-    panel.innerHTML=`<div class="gbp-context">
-      <div class="gbp-context-top">
-        <span class="gbp-mark" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.5-5h15L21 9"></path><path d="M4 9v11h16V9"></path><path d="M9 20v-6h6v6"></path></svg></span>
-        <div class="gbp-id"><span class="eyebrow">Local business</span><h3>Google Business Profile</h3></div>
-        <span id="gbpAccountChip" class="gbp-pill" hidden></span>
-        <div class="gbp-actions">
-          <button id="gbpEditRun" class="btn-top" type="button" hidden>Edit run</button>
-          <button id="gbpCancel" class="btn-top" type="button" hidden>Cancel</button>
-          <button id="gbpRun" class="btn-top btn-run" type="button" disabled>Run report</button>
-        </div>
+    panel.innerHTML=`<header class="ws-head">
+      <h3>Business Profile</h3>
+      <div class="ws-meta"><span id="gbpStatus" role="status" aria-live="polite">Loading your locations…</span></div>
+      <div class="ws-actions">
+        <button id="gbpCancel" class="ws-icon" type="button" hidden>Stop</button>
+        <button id="gbpRefresh" class="ws-icon" type="button" title="Reload accounts and locations" aria-label="Reload accounts and locations"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h9"></path><path d="M17 15v5M14.5 17.5h5"></path></svg></button>
       </div>
-      <p id="gbpConnection" class="gbp-caption">Uses your connected Google account. Reconnect Google to grant Business Profile access.</p>
-      <div id="gbpRunChips" class="gbp-runchips" hidden></div>
-      <div id="gbpRail" class="gbp-rail" role="tablist" aria-label="Report">${GBP_REPORTS.map(([id,label])=>`<button class="gbp-rail-tab${id==='overview'?' is-active':''}" type="button" role="tab" id="gbpTab-${id}" data-gbp-report="${e(id)}" aria-selected="${id==='overview'}">${e(label)}<span class="gbp-rail-count" data-gbp-count="${e(id)}" hidden></span></button>`).join('')}</div>
-    </div>
-    <div id="gbpSetup" class="gbp-setup">
-      <section class="gbp-step">
-        <div class="gbp-step-head"><span class="gbp-step-mark">1</span><h4>Which locations</h4><span id="gbpSelectionCount" class="gbp-step-meta">0 selected</span></div>
-        <div class="gbp-controls">${field('gbpAccount','Account or group',select('gbpAccount',[['','Reload accounts to begin']]))}${field('gbpLocationSearch','Find locations',input('gbpLocationSearch','search','placeholder="Name or store code"'))}</div>
-        <div class="gbp-field"><span id="gbpLocationsLabel">Choose locations</span><div id="gbpLocations" class="gbp-location-list" role="group" aria-labelledby="gbpLocationsLabel" aria-describedby="gbpSelectionHelp"></div></div>
-        <div id="gbpSelectedChips" class="gbp-chips" role="list" aria-label="Selected locations" aria-live="polite"></div>
-        <p id="gbpSelectionHelp" class="gbp-caption">Tick each location to include. Searching or filtering narrows the list without clearing your selection.</p>
-        <div class="gbp-actions">
-          <button id="gbpSelectAll" class="btn-top" type="button">Select all shown</button>
-          <button id="gbpSelectNone" class="btn-top" type="button">Clear selection</button>
-          <button id="gbpRefresh" class="btn-top" type="button">Reload accounts &amp; locations</button>
-          <button id="gbpSaveMapping" class="btn-top" type="button">Map to current client</button>
+    </header>
+    <div class="ws-bar" role="group" aria-label="Business Profile settings">
+      <div id="gbpRail" class="ws-rail" role="tablist" aria-label="Report">${GBP_REPORTS.map(([id,label])=>`<button type="button" role="tab" id="gbpTab-${id}" data-gbp-report="${e(id)}" aria-selected="${id==='overview'}" class="${id==='overview'?'is-active':''}">${e({keywords:'Keywords',content:'Posts & photos'}[id]||label)}</button>`).join('')}</div>
+      <details class="ws-pop" id="gbpSetup">
+        <summary class="ws-pill is-wide"><span>Locations</span><span class="ws-value" id="gbpSelectionLabel">Choose locations</span></summary>
+        <div class="ws-pop__body">
+          <div class="ws-fields">${field('gbpLocationSearch','Find a location',input('gbpLocationSearch','search','placeholder="Name or store code"'))}${field('gbpAccount','Account or group',select('gbpAccount',[['','All accounts']]))}</div>
+          <div class="gbp-pick-head"><span id="gbpSelectionCount">0 selected</span><button id="gbpSelectAll" class="ws-link" type="button">Select all shown</button><button id="gbpSelectNone" class="ws-link" type="button">Clear</button></div>
+          <div id="gbpLocations" class="gbp-location-list" role="group" aria-label="Locations"></div>
+          <div id="gbpSelectedChips" class="gbp-chips" role="list" aria-label="Selected locations" aria-live="polite"></div>
+          <div class="gbp-pick-foot"><span id="gbpMappingNote"></span><button id="gbpSaveMapping" class="ws-link" type="button">Save for this client</button></div>
         </div>
-        <p id="gbpMappingNote" class="gbp-caption"></p>
-      </section>
-      <section class="gbp-step">
-        <div class="gbp-step-head"><span class="gbp-step-mark">2</span><h4>Over what dates</h4></div>
-        <div id="gbpDailyControls" class="gbp-controls">${field('gbpRange','Date range',select('gbpRange',[['30','Last 30 completed days'],['7','Last 7 completed days'],['90','Last 90 completed days'],['yesterday','Yesterday'],['this_month','This month (includes today)'],['last_month','Last month'],['year_to_date','Year to date (includes today)'],['custom','Custom']]))}${field('gbpCompare','Compare with',select('gbpCompare',[['none','No comparison'],['previous_period','Previous period'],['previous_year','Previous year'],['custom','Custom earlier period']]))}<div id="gbpCustomDates" class="gbp-pair" hidden>${field('gbpStart','Start date',input('gbpStart','date'))}${field('gbpEnd','End date',input('gbpEnd','date'))}</div><div id="gbpCustomCompare" class="gbp-pair" hidden>${field('gbpCompareStart','Comparison start',input('gbpCompareStart','date'))}${field('gbpCompareEnd','Comparison end',input('gbpCompareEnd','date'))}</div></div>
-        <div id="gbpMonthControls" class="gbp-controls" hidden>${field('gbpMonthStart','Start month',input('gbpMonthStart','month'))}${field('gbpMonthEnd','End month',input('gbpMonthEnd','month'))}${field('gbpMonthCompare','Monthly comparison',select('gbpMonthCompare',[['none','No comparison'],['previous','Previous equal month range'],['year','Previous year']]))}</div>
-        <div class="gbp-controls">${field('gbpTimezone','Report timezone',input('gbpTimezone','text','placeholder="Asia/Kolkata"'))}</div>
-        <p id="gbpPeriodNote" class="gbp-note"></p>
-      </section>
-      <details class="gbp-filters">
-        <summary><span class="gbp-step-mark is-quiet">3</span>Filters and report options<span id="gbpFilterCount" class="gbp-applied" hidden></span></summary>
-        <div class="gbp-controls">${field('gbpCategory','Category contains',input('gbpCategory'))}${field('gbpRegion','Address region contains',input('gbpRegion'))}${field('gbpLabel','Label contains',input('gbpLabel'))}${field('gbpOpen','Open status',select('gbpOpen',[['','Any'],['OPEN','Open'],['CLOSED_TEMPORARILY','Temporarily closed'],['CLOSED_PERMANENTLY','Permanently closed']]))}</div>
-        <div id="gbpMetricFilters"><div class="gbp-controls">${field('gbpThresholdMetric','Location metric',select('gbpThresholdMetric',Object.entries(GBP_LABELS)))}${field('gbpThresholdOp','Operator',select('gbpThresholdOp',[['gte','At least'],['lte','At most']]))}${field('gbpThreshold','Threshold (optional)',input('gbpThreshold','number','min="0"'))}</div><div id="gbpOptionalMetrics" class="gbp-actions"><label><input type="checkbox" value="BUSINESS_BOOKINGS"> Include applicable bookings</label><label><input type="checkbox" value="BUSINESS_FOOD_MENU_CLICKS"> Include applicable menu interactions</label></div></div>
-        <div id="gbpGrain" hidden>${field('gbpGrainSelect','Performance table grain',select('gbpGrainSelect',[['daily','Daily'],['weekly','Week starting Monday'],['monthly','Monthly'],['weekday','Weekday totals']]))}</div>
-        <div id="gbpKeywordFilters" class="gbp-controls" hidden>${field('gbpKeywordText','Keyword contains',input('gbpKeywordText'))}${field('gbpKeywordExclude','Keyword excludes',input('gbpKeywordExclude'))}${field('gbpKeywordType','Value type',select('gbpKeywordType',[['','Any'],['exact','Exact count'],['threshold','Below threshold']]))}${field('gbpBrandTerms','Brand terms (comma separated)',input('gbpBrandTerms'))}${field('gbpBrandFilter','Your classification',select('gbpBrandFilter',[['','All'],['Brand','Brand'],['Nonbrand','Nonbrand']]))}</div>
-        <div id="gbpReviewFilters" class="gbp-controls" hidden>${field('gbpReviewScope','Review dates',select('gbpReviewScope',[['period','Selected period'],['all','All currently retrievable']]))}${field('gbpReviewDate','Date field',select('gbpReviewDate',[['created','Created'],['updated','Updated']]))}${field('gbpRating','Stars',select('gbpRating',[['','Any'],...Array.from({length:5},(_,i)=>[String(i+1),`${i+1} stars`])]))}${field('gbpReplyFilter','Reply status',select('gbpReplyFilter',[['','Any'],['unreplied','Unanswered'],['replied','Replied']]))}${field('gbpCommentFilter','Written comment',select('gbpCommentFilter',[['','Any'],['with','With comment'],['without','Without comment']]))}${field('gbpReviewText','Review contains',input('gbpReviewText'))}${field('gbpReviewAge','Unanswered age ≥ days',input('gbpReviewAge','number','min="0"'))}</div>
-        <div id="gbpContentFilters" class="gbp-controls" hidden>${field('gbpContentType','Content kind',select('gbpContentType',[['','All'],['Post','Posts'],['Media','Media']]))}${field('gbpContentText','Description or type contains',input('gbpContentText'))}${field('gbpContentState','Status contains',input('gbpContentState'))}<label><input id="gbpContentDates" type="checkbox"> Filter content by selected creation dates (UTC)</label></div>
       </details>
+      <span id="gbpDailyControls" class="gbp-inline">
+        <label class="ws-pill" title="Date range">${select('gbpRange',[['30','Last 30 days'],['7','Last 7 days'],['90','Last 90 days'],['yesterday','Yesterday'],['this_month','This month, so far'],['last_month','Last month'],['year_to_date','Year to date'],['custom','Custom dates']])}</label>
+        <label class="ws-pill"><span>Compare</span>${select('gbpCompare',[['none','Off'],['previous_period','Previous period'],['previous_year','Previous year'],['custom','Custom dates']])}</label>
+      </span>
+      <span id="gbpMonthControls" class="gbp-inline" hidden>
+        <label class="ws-pill"><span>From</span>${input('gbpMonthStart','month')}</label>
+        <label class="ws-pill"><span>To</span>${input('gbpMonthEnd','month')}</label>
+        <label class="ws-pill"><span>Compare</span>${select('gbpMonthCompare',[['none','Off'],['previous','Months before'],['year','Previous year']])}</label>
+      </span>
+      <details class="ws-pop gbp-filters" id="gbpFilters">
+        <summary class="ws-pill"><span class="ws-value">Filters</span><span id="gbpFilterCount" class="ws-count"></span></summary>
+        <div class="ws-pop__body gbp-filter-groups">
+          <div id="gbpGrain" class="ws-fields" hidden>${field('gbpGrainSelect','Group the table by',select('gbpGrainSelect',[['daily','Day'],['weekly','Week, starting Monday'],['monthly','Month'],['weekday','Weekday']]))}</div>
+          <div id="gbpKeywordFilters" class="ws-fields" hidden>${field('gbpKeywordText','Keyword contains',input('gbpKeywordText'))}${field('gbpKeywordExclude','Keyword excludes',input('gbpKeywordExclude'))}${field('gbpKeywordType','Value type',select('gbpKeywordType',[['','Any'],['exact','Exact count'],['threshold','Too few to count']]))}${field('gbpBrandTerms','Your brand terms, separated by commas',input('gbpBrandTerms'))}${field('gbpBrandFilter','Brand or nonbrand',select('gbpBrandFilter',[['','All'],['Brand','Brand'],['Nonbrand','Nonbrand']]))}</div>
+          <div id="gbpReviewFilters" class="ws-fields" hidden>${field('gbpReviewScope','Review dates',select('gbpReviewScope',[['period','Selected period'],['all','All reviews']]))}${field('gbpReviewDate','Date field',select('gbpReviewDate',[['created','Created'],['updated','Updated']]))}${field('gbpRating','Stars',select('gbpRating',[['','Any'],...Array.from({length:5},(_,i)=>[String(i+1),`${i+1} stars`])]))}${field('gbpReplyFilter','Reply',select('gbpReplyFilter',[['','Any'],['unreplied','No reply'],['replied','Replied']]))}${field('gbpCommentFilter','Written comment',select('gbpCommentFilter',[['','Any'],['with','With comment'],['without','Without comment']]))}${field('gbpReviewText','Review contains',input('gbpReviewText'))}${field('gbpReviewAge','Waiting for a reply, at least (days)',input('gbpReviewAge','number','min="0"'))}</div>
+          <div id="gbpContentFilters" class="ws-fields" hidden>${field('gbpContentType','Kind',select('gbpContentType',[['','All'],['Post','Posts'],['Media','Photos and videos']]))}${field('gbpContentText','Text or type contains',input('gbpContentText'))}${field('gbpContentState','Status contains',input('gbpContentState'))}<label class="gbp-check"><input id="gbpContentDates" type="checkbox"> <span>Only created in the selected dates</span></label></div>
+          <div id="gbpMetricFilters"><div class="ws-fields">${field('gbpThresholdMetric','Only locations where',select('gbpThresholdMetric',Object.entries(GBP_LABELS)))}${field('gbpThresholdOp','Is',select('gbpThresholdOp',[['gte','At least'],['lte','At most']]))}${field('gbpThreshold','Value',input('gbpThreshold','number','min="0" placeholder="Any"'))}</div><div id="gbpOptionalMetrics" class="gbp-checks"><label class="gbp-check"><input type="checkbox" value="BUSINESS_BOOKINGS"> <span>Include bookings</span></label><label class="gbp-check"><input type="checkbox" value="BUSINESS_FOOD_MENU_CLICKS"> <span>Include menu interactions</span></label></div></div>
+          <h5>Narrow the location list</h5>
+          <div class="ws-fields">${field('gbpCategory','Category contains',input('gbpCategory'))}${field('gbpRegion','Address contains',input('gbpRegion'))}${field('gbpLabel','Label contains',input('gbpLabel'))}${field('gbpOpen','Open status',select('gbpOpen',[['','Any'],['OPEN','Open'],['CLOSED_TEMPORARILY','Temporarily closed'],['CLOSED_PERMANENTLY','Permanently closed']]))}${field('gbpTimezone','Report timezone',input('gbpTimezone','text','placeholder="Asia/Kolkata"'))}</div>
+        </div>
+      </details>
+      <button id="gbpRun" class="ws-run" type="button" disabled>Run</button>
+      <div id="gbpCustomDates" class="ws-dates" hidden><div class="ws-fields">${field('gbpStart','Report from',input('gbpStart','date'))}${field('gbpEnd','Report to',input('gbpEnd','date'))}</div></div>
+      <div id="gbpCustomCompare" class="ws-dates" hidden><div class="ws-fields">${field('gbpCompareStart','Compare from',input('gbpCompareStart','date'))}${field('gbpCompareEnd','Compare to',input('gbpCompareEnd','date'))}</div></div>
     </div>
-    <p id="gbpDataNote" class="gbp-caption"></p>
-    <div id="gbpStatus" role="status" aria-live="polite">Reload accounts and select locations to begin.</div>
-    <div id="gbpProgress" class="gbp-progress" hidden><div class="gbp-progress-bar" role="progressbar" aria-label="Report progress" aria-valuemin="0" aria-valuenow="0" aria-valuemax="0"><span id="gbpProgressFill"></span></div><p id="gbpProgressText" class="gbp-caption"></p></div>
-    <div id="gbpResult"></div>
-    <section id="gbpInspector" class="gbp-inspector" aria-label="Report details and actions" hidden></section>`;
+    <div id="gbpProgress" class="gbp-progress" hidden><div class="gbp-progress-bar" role="progressbar" aria-label="Report progress" aria-valuemin="0" aria-valuenow="0" aria-valuemax="0"><span id="gbpProgressFill"></span></div><p id="gbpProgressText"></p></div>
+    <div id="gbpHint" class="ws-line"><span id="gbpPeriodNote"></span><span id="gbpDataNote"></span></div>
+    <div id="gbpResult"><div id="gbpNotice"></div><div id="gbpReport"></div></div>
+    <section id="gbpInspector" class="gbp-inspector" aria-label="Location details and actions" hidden></section>`;
     $('gbpTimezone').value=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
     const d=new Date();d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()-1);$('gbpMonthStart').value=$('gbpMonthEnd').value=d.toISOString().slice(0,7);
-    $('gbpRefresh').onclick=()=>load(true);$('gbpRun').onclick=run;$('gbpCancel').onclick=()=>{state.runToken++;state.busy=false;buttons();$('gbpProgress').hidden=true;status('Cancelled. Already-issued requests may still finish; run again for a complete report.');};
+    $('gbpRefresh').onclick=()=>load(true);$('gbpRun').onclick=run;$('gbpCancel').onclick=()=>{state.runToken++;state.busy=false;buttons();$('gbpProgress').hidden=true;status('Stopped.');};
     $('gbpSelectAll').onclick=()=>{fillLocations([...new Set([...selected(),...(state.discovery?.locations||[]).filter(filterLocations).map(location=>location.name)])]);invalidate();};$('gbpSelectNone').onclick=()=>{fillLocations([]);invalidate();};
-    for(const id of ['gbpAccount','gbpLocationSearch','gbpCategory','gbpRegion','gbpLabel','gbpOpen'])$(id).addEventListener(id.includes('Search')?'input':'change',()=>{invalidate();fillLocations();});
-    panel.querySelectorAll('input,select').forEach(el=>el.addEventListener('change',()=>{invalidate();modes();renderSelection();periodNote();filterCount();}));
+    // These only narrow the list of locations on offer. The selection, and so the
+    // report, is untouched: a running report carries on.
+    const listOnly=['gbpAccount','gbpLocationSearch','gbpCategory','gbpRegion','gbpLabel','gbpOpen'];
+    let listTimer=0;
+    for(const id of listOnly)$(id).addEventListener(id==='gbpLocationSearch'?'input':'change',()=>{clearTimeout(listTimer);listTimer=setTimeout(()=>{fillLocations();filterCount();},id==='gbpLocationSearch'?120:0);});
+    panel.querySelectorAll('input,select').forEach(el=>{if(!listOnly.includes(el.id))el.addEventListener('change',()=>{invalidate();modes();renderSelection();periodNote();filterCount();});});
     panel.querySelectorAll('[data-gbp-report]').forEach(tab=>{tab.onclick=()=>{setReport(tab.dataset.gbpReport);invalidate();periodNote();filterCount();};});
-    $('gbpEditRun').onclick=()=>setSetup(true);
+    panel.addEventListener('click',event=>{
+      const target=event.target.closest('button');if(!target)return;
+      const key=target.dataset.gbpInspect;
+      if(key!==undefined)inspect(key.startsWith('locations/')?{locationName:key}:state.rows[Number(key)]);
+      else if(target.dataset.gbpMoreCards!==undefined){state.cards+=24;render();}
+      else if(target.dataset.gbpRetry!==undefined)void run();
+      else if(target.dataset.gbpReload!==undefined)void load(true);
+    });
     $('gbpSaveMapping').onclick=async()=>{const client=getClient();if(!client){status('Select a saved client before mapping locations.',true);return;}const event=new CustomEvent('gbp-map-client',{detail:{clientId:client.id,names:selected()}});document.dispatchEvent(event);};
     setReport('overview');buttons();applyClient(getClient());periodNote();filterCount();
   }

@@ -32,6 +32,23 @@ chrome.runtime.onConnect.addListener(port => {
 const CLIENT_ID = CFG.CLIENT_ID; // kept for diagnostics / manifest parity
 const SCOPES = CFG.SCOPES; // kept for diagnostics / manifest parity
 
+// Nothing here used to have a deadline, so one stalled connection left a report
+// spinning for good. Chrome also ends a worker whose fetch takes over 30 seconds
+// to answer, which reached the panel as no reply at all. Give up just before
+// that, and cap the time a response body may take. A timeout carries no HTTP
+// status, so the scheduler never retries it: that keeps writes single-shot.
+const RESPONSE_TIMEOUT_MS = 28000;
+const BODY_TIMEOUT_MS = 60000;
+async function timedFetch(url, options = {}, responseMs = RESPONSE_TIMEOUT_MS){
+  const waiting = new AbortController();
+  const timer = setTimeout(() => waiting.abort(new DOMException("The service did not respond in time.", "TimeoutError")), responseMs);
+  try{
+    return await fetch(url, { ...options, signal: AbortSignal.any([waiting.signal, AbortSignal.timeout(BODY_TIMEOUT_MS)]) });
+  }finally{
+    clearTimeout(timer);
+  }
+}
+
 const storage = chrome.storage.local;
 const sensitiveSession = chrome.storage.session;
 
@@ -102,6 +119,15 @@ async function buildCacheHandle(service, scope, kind, params){
     key: cacheStorageKey(namespace, digest)
   };
 }
+// The index is one stored object, and a report fires several requests at once.
+// Reading and writing it from each of them lost entries, and an entry the index
+// has forgotten is a payload nothing ever deletes. One at a time, always.
+let indexQueue = Promise.resolve();
+function withCacheIndex(work){
+  const run = indexQueue.then(work);
+  indexQueue = run.catch(() => {});
+  return run;
+}
 async function pruneNamespace(index, namespace, { ttlMs=0, limit=Infinity } = {}){
   const current = Array.isArray(index[namespace]) ? index[namespace] : [];
   if (!current.length) return false;
@@ -138,19 +164,50 @@ async function pruneNamespace(index, namespace, { ttlMs=0, limit=Infinity } = {}
   return removeKeys.length > 0 || keep.length !== current.length;
 }
 async function upsertCacheIndex(namespace, key, fetchedAt, { ttlMs=0, limit=Infinity } = {}){
-  const index = await getCacheIndex();
-  const list = Array.isArray(index[namespace]) ? index[namespace].filter(item => item?.key !== key) : [];
-  list.unshift({ key, fetchedAt });
-  index[namespace] = list;
-  await pruneNamespace(index, namespace, { ttlMs, limit });
-  await setCacheIndex(index);
+  await withCacheIndex(async () => {
+    const index = await getCacheIndex();
+    const list = Array.isArray(index[namespace]) ? index[namespace].filter(item => item?.key !== key) : [];
+    list.unshift({ key, fetchedAt });
+    index[namespace] = list;
+    await pruneNamespace(index, namespace, { ttlMs, limit });
+    await setCacheIndex(index);
+  });
 }
 async function prepareNamespace(namespace, { ttlMs=0, limit=Infinity } = {}){
-  const index = await getCacheIndex();
-  const changed = await pruneNamespace(index, namespace, { ttlMs, limit });
-  if (changed) await setCacheIndex(index);
+  await withCacheIndex(async () => {
+    const index = await getCacheIndex();
+    const changed = await pruneNamespace(index, namespace, { ttlMs, limit });
+    if (changed) await setCacheIndex(index);
+  });
 }
 async function clearCacheNamespaces(predicate){
+  await withCacheIndex(() => clearCacheNamespacesNow(predicate));
+}
+// Payloads the index does not know about, left behind by earlier versions.
+async function sweepOrphanedCache(){
+  await withCacheIndex(async () => {
+    const known = new Set(Object.values(await getCacheIndex()).flat().map(item => item?.key));
+    const orphans = Object.keys(await storage.get(null)).filter(key => key.startsWith(CACHE_PREFIX) && !known.has(key));
+    if (orphans.length) await storage.remove(orphans);
+  });
+}
+// The cache is a convenience. When storage is full, make room and try once
+// more; if that fails too, the report is still shown, it is just not kept.
+async function storeCacheEntry(handle, entry, limits){
+  try{
+    try{
+      await setInStore({ [handle.key]: entry });
+    }catch(_){
+      await sweepOrphanedCache();
+      await clearCacheNamespaces(namespace => namespace.endsWith(`:kind:${CACHE_KIND_REPORT}`));
+      await setInStore({ [handle.key]: entry });
+    }
+    await upsertCacheIndex(handle.namespace, handle.key, entry.fetchedAt, limits);
+  }catch(error){
+    console.warn("[SCC] result not cached", error);
+  }
+}
+async function clearCacheNamespacesNow(predicate){
   const index = await getCacheIndex();
   const removeKeys = [];
   let changed = false;
@@ -166,7 +223,7 @@ async function clearCacheNamespaces(predicate){
   if (changed) await setCacheIndex(index);
 }
 async function clearGoogleCaches(){
-  await clearCacheNamespaces(namespace => namespace.includes(":service:gsc-") || namespace.includes(":service:ga-"));
+  await clearCacheNamespaces(namespace => /:service:(gsc|ga|ads|merchant)-/.test(namespace));
   await delInStore(GOOGLE_CACHE_SCOPE_KEY);
 }
 async function clearCallrailCaches(){
@@ -197,6 +254,9 @@ async function ensureCallrailCacheScope(){
   if (prev !== scope) await setInStore({ [CALLRAIL_CACHE_SCOPE_KEY]: scope });
   return scope;
 }
+// Two panels, or two parts of one report, asking for the same thing at the same
+// moment share a single request.
+const pendingFetches = new Map();
 async function cachedResource({ service, scope, kind, policy, params, forceRefresh=false, fetcher }){
   const ttlMs = cacheTtlMs(policy);
   const limit = cacheLimit(kind);
@@ -217,20 +277,20 @@ async function cachedResource({ service, scope, kind, policy, params, forceRefre
   }
 
   try{
-    const value = await fetcher();
-    const nextFetchedAt = Date.now();
-    await setInStore({
-      [handle.key]: {
-        value,
-        fetchedAt: nextFetchedAt,
-        scope,
-        kind
-      }
-    });
-    await upsertCacheIndex(handle.namespace, handle.key, nextFetchedAt, { ttlMs, limit });
+    let pending = pendingFetches.get(handle.key);
+    if (!pending){
+      pending = (async () => {
+        const value = await fetcher();
+        const nextFetchedAt = Date.now();
+        await storeCacheEntry(handle, { value, fetchedAt: nextFetchedAt, scope, kind }, { ttlMs, limit });
+        return { value, fetchedAt: nextFetchedAt };
+      })().finally(() => pendingFetches.delete(handle.key));
+      pendingFetches.set(handle.key, pending);
+    }
+    const fresh = await pending;
     return {
-      data: value,
-      cache: { source: "network", fetchedAt: nextFetchedAt }
+      data: fresh.value,
+      cache: { source: "network", fetchedAt: fresh.fetchedAt }
     };
   }catch(err){
     if (existing && typeof existing === "object" && "value" in existing){
@@ -442,7 +502,7 @@ async function revokeGoogleAccountToken(account){
   const token = account?.refresh_token || account?.access_token;
   if (!token) return;
   try{
-    await fetch("https://oauth2.googleapis.com/revoke", {
+    await timedFetch("https://oauth2.googleapis.com/revoke", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ token }).toString()
@@ -477,7 +537,7 @@ async function removeGoogleAccount(email){
 async function postTokenEndpoint(params, fallbackMessage){
   const body = Object.assign({ client_id: WEB_CLIENT_ID }, params);
   if (WEB_CLIENT_SECRET) body.client_secret = WEB_CLIENT_SECRET;
-  const res = await fetch("https://oauth2.googleapis.com/token", {
+  const res = await timedFetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(body).toString()
@@ -616,7 +676,7 @@ async function refreshAccountToken(account){
 }
 async function signInGoogleAccount(){
   const tokens = await requestWebAuthTokens({ interactive: true });
-  const profileRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+  const profileRes = await timedFetch("https://www.googleapis.com/oauth2/v3/userinfo", {
     headers: { Authorization: `Bearer ${tokens.access_token}` }
   });
   if (!profileRes.ok) throw new Error("Could not read the Google profile for that account.");
@@ -722,14 +782,14 @@ async function getAccessToken(interactive = false){
 }
 async function fetchGoogleAccountProfile(interactive = false){
   let accessToken = await getAccessToken(interactive);
-  let res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+  let res = await timedFetch("https://www.googleapis.com/oauth2/v3/userinfo", {
     headers: { Authorization: `Bearer ${accessToken}` }
   });
 
   if (res.status === 401){
     try { await chrome.identity.removeCachedAuthToken({ token: accessToken }); } catch(_) {}
     accessToken = await getAccessToken(interactive);
-    res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+    res = await timedFetch("https://www.googleapis.com/oauth2/v3/userinfo", {
       headers: { Authorization: `Bearer ${accessToken}` }
     });
   }
@@ -796,7 +856,7 @@ async function apiFetchOnce(token, url, opt = {}){
   o.headers["Authorization"] = `Bearer ${accessToken}`;
   if(opt.body && !o.headers["Content-Type"]) o.headers["Content-Type"] = "application/json";
 
-  let r = await fetch(url, o);
+  let r = await timedFetch(url, o);
 
   if(r.status === 401){
     if (await getGoogleAuthProvider() === AUTH_PROVIDER_WEB){
@@ -808,7 +868,7 @@ async function apiFetchOnce(token, url, opt = {}){
       accessToken = await getAccessToken(false);
     }
     o.headers["Authorization"] = `Bearer ${accessToken}`;
-    r = await fetch(url, o);
+    r = await timedFetch(url, o);
   }
 
   if(!r.ok){
@@ -1096,7 +1156,12 @@ async function gaDetectPropertyFromActiveTab(){
   if (!tab || !/^https?:/i.test(tab.url)) throw new Error("No http(s) active tab.");
   const tabHost = new URL(tab.url).host.toLowerCase();
 
-  const gIds = await sniffGaMeasurementIdsFromTab(tab.id, 2, 1200);
+  // A page that never finishes loading must not hold the panel up; the hostname
+  // is still enough to find the property.
+  const gIds = await Promise.race([
+    sniffGaMeasurementIdsFromTab(tab.id, 2, 1200),
+    new Promise(resolve => setTimeout(resolve, 8000, new Set()))
+  ]);
 
   const props = (await gaListPropertiesCached()).data;
   let hostFallback = null;
@@ -1165,7 +1230,7 @@ async function gaDetectPropertyFromActiveTab(){
 
 async function probe(url){
   try{
-    const r = await fetch(url, { method:"GET", redirect:"follow" });
+    const r = await timedFetch(url, { method:"GET", redirect:"follow" }, 15000);
     return { status: r.status, finalUrl: r.url || url };
   }catch(e){
     return { error: String(e) };
@@ -1186,7 +1251,7 @@ async function callrailFetch(path, params = {}){
   // Reads only, so the scheduler may retry a rate limit instead of handing the
   // user a failed report.
   return await apiScheduler.run('api.callrail.com', async () => {
-    const res = await fetch(url.toString(), {
+    const res = await timedFetch(url.toString(), {
       method: 'GET',
       headers: {
         'Authorization': `Token token=${apiKey}`,
@@ -1216,6 +1281,7 @@ const callrailListAccounts = () => callrailApi.listAccounts();
 const callrailListCompanies = accountId => callrailApi.listCompanies(accountId);
 const callrailListCalls = payload => callrailApi.listCalls(payload);
 const callrailCallDetail = payload => callrailApi.callDetail(payload);
+const callrailRecording = payload => callrailApi.callRecording(payload);
 const callrailCallSummary = payload => callrailApi.callSummary(payload);
 
 async function listSitesCached({ forceRefresh=false } = {}){
@@ -1406,6 +1472,9 @@ async function callrailListCallsCached(payload, { forceRefresh=false } = {}){
     device: payload.device || "",
     lead_status: payload.lead_status || "",
     answered: payload.answered ?? "",
+    first_time_callers: payload.first_time_callers ?? "",
+    min_duration: payload.min_duration ?? "",
+    max_duration: payload.max_duration ?? "",
     limit: Number(payload.limit) || 100
   };
   return await cachedResource({
@@ -1453,6 +1522,11 @@ function classifyError(err, context = {}){
   const wrap = (code, message, retryable=false) => ({
     code, message, retryable, retryAfterSeconds: retrySeconds, detail: detail.slice(0, 400)
   });
+  if (err?.name === "TimeoutError"){
+    return context.write
+      ? wrap("timeout", `${label}no reply in time. The change may still have been accepted, so check the live profile before trying again.`)
+      : wrap("timeout", `${label}took too long to respond. Try again.`, true);
+  }
   if (err?.userMessage) return wrap('ads_report', err.userMessage);
 
   const retryMessage = retrySeconds
@@ -1485,6 +1559,11 @@ function classifyError(err, context = {}){
   }
   if (httpCode === 404 || status === "NOT_FOUND"){
     return wrap("not_found", `${label}that property or resource is not accessible or no longer exists.`);
+  }
+  // CallRail says what it objected to. The advice below is about Google reports.
+  if (httpCode === 400 && raw.startsWith("CallRail:")){
+    const reason = raw.replace(/^CallRail:\s*/, "").slice(0, 160);
+    return wrap("bad_request", `CallRail rejected the request${/^HTTP \d+$/.test(reason) || !reason ? "." : `: ${reason}`}`);
   }
   if (status === "INVALID_ARGUMENT" || httpCode === 400){
     return wrap("bad_request", `${label}that request was rejected. Try a shorter date range or a different dimension.`);
@@ -1521,18 +1600,45 @@ const ROUTE_SOURCES = {
   callrailListCompanies: "CallRail",
   callrailCallSummary: "CallRail",
   callrailListCalls: "CallRail",
-  callrailCallDetail: "CallRail"
+  callrailCallDetail: "CallRail",
+  callrailRecording: "CallRail"
 };
+
+// ---------- call recordings ----------
+// The popup is destroyed when it closes, so recordings play in an offscreen
+// document. Only one may exist; two requests at once share the same opening.
+let openingCallAudio = null;
+async function openCallAudio(){
+  const open = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  if (open.length) return;
+  openingCallAudio ||= chrome.offscreen.createDocument({
+    url: 'offscreen.html',
+    reasons: ['AUDIO_PLAYBACK'],
+    justification: 'Keeps a call recording playing after the popup is closed.'
+  }).finally(() => { openingCallAudio = null; });
+  await openingCallAudio;
+}
+// With the popup closed, the mark on the toolbar icon is the only sign that a
+// recording is still playing.
+function markCallAudio(state){
+  const playing = state?.status === 'playing';
+  void chrome.action.setBadgeText({ text: playing ? '▶' : '' });
+  void chrome.action.setTitle({ title: playing ? 'Marketer Companion: a call recording is playing' : 'Marketer Companion' });
+  if (playing) void chrome.action.setBadgeBackgroundColor({ color: '#c9871f' });
+}
 
 // ---------- message router ----------
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Meant for the offscreen document, which answers it.
+  if (msg?.target === 'call-audio') return false;
+  if (msg?.type === 'callAudioState'){ markCallAudio(msg.state); return false; }
   (async () => {
     try{
       if (msg.type === "ping") return sendResponse({ ok:true, data:"pong" });
       if (msg.type === "gbpDiscover") return sendResponse({ ok:true, data:await gbpApi.discover() });
       if (msg.type === "gbpRunLocation") return sendResponse({ ok:true, data:await gbpApi.run(msg) });
       if (msg.type === "gbpWrite") {
-        if (!msg.expectedEmail || msg.expectedEmail.toLowerCase() !== String(await getActiveEmail()).toLowerCase()) throw new Error('Google account changed. Reopen the draft before submitting.');
+        if (!msg.expectedEmail || normalizeGoogleEmail(msg.expectedEmail) !== normalizeGoogleEmail((await syncActiveGoogleAccountProfile())?.email)) throw new Error('Google account changed. Reopen the draft before submitting.');
         return sendResponse({ ok:true, data:await gbpApi.write({...msg,authScope:await getGoogleCacheScope()}) });
       }
 
@@ -1677,6 +1783,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const result = await callrailCallDetailCached(msg, { forceRefresh: !!msg.forceRefresh });
         return sendResponse({ ok:true, data: result.data, cache: result.cache });
       }
+      // Never cached: the address can expire, and it opens the recording.
+      if (msg.type === 'callrailRecording'){
+        return sendResponse({ ok:true, data: await callrailRecording(msg) });
+      }
+      if (msg.type === 'callAudioOpen'){
+        await openCallAudio();
+        return sendResponse({ ok:true });
+      }
       if (msg.type === "callrailInvalidateCache"){
         await clearCallrailCaches();
         return sendResponse({ ok:true });
@@ -1684,7 +1798,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       return sendResponse({ ok:false, error:"Unknown message" });
     }catch(e){
-      const info = classifyError(e, { source: ROUTE_SOURCES[msg?.type] || "" });
+      const info = classifyError(e, { source: ROUTE_SOURCES[msg?.type] || "", write: msg?.type === "gbpWrite" });
       console.error("[SCC] router error", msg?.type, info.code, e);
       sendResponse({ ok:false, error: info.message, code: info.code, retryable: info.retryable, retryAfterSeconds: info.retryAfterSeconds, detail: info.detail });
     }
@@ -1695,6 +1809,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // Clicking the toolbar icon opens the popup; the side panel is opened from the
 // popup's own button so it stays a user gesture.
 chrome.runtime.onInstalled.addListener(() => {
+  sweepOrphanedCache().catch(() => {});
   try { chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false }); } catch(_) {}
 });
 

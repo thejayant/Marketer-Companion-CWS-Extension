@@ -115,6 +115,39 @@
   }
 }
 
+/* A panel that is refreshing keeps its last figures, dimmed, under the notice. */
+#blendResult:empty, #perfResult:empty, #crResult:empty { display: none; }
+#blendResult:has(.report-loading) ~ *,
+#perfResult:has(.report-loading) ~ *,
+#crResult:has(.report-loading) ~ * { opacity: .5; }
+#blendResult ~ *, #perfResult ~ *, #crResult ~ * { transition: opacity .18s ease; }
+
+button[aria-busy="true"] { opacity: .65; cursor: progress; }
+
+.app-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 56px;
+  z-index: 9999;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 10px 16px;
+  border: 1px solid rgba(57, 224, 122, .4);
+  border-radius: 12px;
+  background: #10241a;
+  color: #eafff2;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, 8px);
+  transition: opacity .18s ease, transform .18s ease, visibility 0s .18s;
+  pointer-events: none;
+}
+.app-toast.is-on { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition-delay: 0s; }
+.app-toast.is-error { border-color: rgba(255, 122, 122, .55); background: #2a1414; color: #ffecec; }
+
 @media (prefers-reduced-motion: reduce) {
   .report-loading > span,
   #panelGoogleAds :is(.ads-kpis, .ads-trend) { animation: none; }

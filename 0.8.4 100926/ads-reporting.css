@@ -9,11 +9,19 @@
 #panelGoogleAds label,#panelGoogleAds .ads-account{min-width:0;}
 #panelGoogleAds .ads-controls>label,#panelGoogleAds .ads-account{display:flex;flex-direction:column;gap:5px;}
 #panelGoogleAds .ads-controls label>span,#panelGoogleAds .ads-filter-grid label>span,#panelGoogleAds .ads-date-pair label>span{color:var(--muted);font-size:11px;font-weight:650;}
-#panelGoogleAds input,#panelGoogleAds select{width:100%;min-width:0;max-width:100%;font:inherit;font-size:12px!important;color:var(--text);background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:8px 10px!important;min-height:40px!important;}
-#panelGoogleAds input[type=date]{color-scheme:dark;}
+/* The app's global control rules use !important on height, padding and the
+   select chevron; the overrides below are scoped by id so they win reliably. */
+#panelGoogleAds input:not([type=checkbox]),#panelGoogleAds select{width:100%;min-width:0;max-width:100%;font-size:12px!important;}
+#panelGoogleAds input:not([type=checkbox]){padding:0 12px!important;}
+#panelGoogleAds select:not([multiple]){padding:0 34px 0 12px!important;background-position:right 12px center!important;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;}
+#panelGoogleAds input[type=date]{color-scheme:dark;padding:0 8px 0 12px!important;}
+#panelGoogleAds input[type=date]::-webkit-calendar-picker-indicator{cursor:pointer;opacity:.7;}
 #panelGoogleAds select option,#panelGoogleAds select optgroup{background:#111713;color:var(--text);}
-#panelGoogleAds select[multiple]{min-height:96px;padding:4px;}
-#panelGoogleAds select[multiple] option{padding:5px 6px;border-radius:4px;}
+#panelGoogleAds select[multiple]{height:auto!important;min-height:0!important;max-height:none;padding:4px!important;background-image:none!important;overflow-y:auto;cursor:default;}
+#panelGoogleAds select[multiple] option{padding:6px 8px;border-radius:6px;margin:1px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;}
+#panelGoogleAds select[multiple] option:checked{background:rgba(48,209,88,.2) linear-gradient(0deg,rgba(48,209,88,.2),rgba(48,209,88,.2));color:var(--text);font-weight:650;}
+#panelGoogleAds select[multiple]:empty{min-height:46px!important;}
+#panelGoogleAds [data-ads-filter] em{font-style:normal;color:var(--accent);font-weight:650;}
 #panelGoogleAds button:disabled{opacity:.45;cursor:default;}
 #panelGoogleAds .ads-account{grid-column:1 / -1;}
 #panelGoogleAds .ads-account-head{display:flex;align-items:center;justify-content:space-between;gap:8px;}
@@ -32,14 +40,21 @@
 #panelGoogleAds #adsFilterCount{font-size:10px;font-weight:400;color:var(--muted);margin-left:auto;}
 #panelGoogleAds .ads-filter-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:12px;}
 #panelGoogleAds .ads-filter-grid label{display:flex;flex-direction:column;gap:5px;}
+#panelGoogleAds .ads-filter-grid{align-items:start;}
+#panelGoogleAds .ads-filter-grid label:has(select[multiple]){grid-column:1 / -1;}
 #panelGoogleAds .ads-filter-help,#panelGoogleAds .ads-table-note,#panelGoogleAds .ads-chart-note{font-size:10px;color:var(--muted);line-height:1.5;margin:8px 0;}
 #panelGoogleAds .ads-condition-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:14px;font-size:11px;}
-#panelGoogleAds .ads-condition-head button,#panelGoogleAds #adsResetFilters{min-height:30px;padding:5px 9px;font-size:11px;}
-#panelGoogleAds .ads-threshold{display:grid;grid-template-columns:minmax(0,1.2fr) 46px minmax(0,.8fr) 26px;gap:5px;align-items:center;margin-top:7px;}
-#panelGoogleAds .ads-threshold select,#panelGoogleAds .ads-threshold input{padding:6px;}
-#panelGoogleAds .ads-threshold button{padding:4px;min-width:0;border:0;background:transparent;font-size:18px;}
-#panelGoogleAds .ads-filter-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;}
-#panelGoogleAds .ads-filter-footer p{margin:0;}
+/* Compact secondary buttons (global .btn-top forces 44px touch targets). */
+#panelGoogleAds .ads-condition-head button,#panelGoogleAds #adsResetFilters,#panelGoogleAds .ads-section-head button,#panelGoogleAds .ads-pagination button{min-height:32px!important;height:32px!important;padding:0 12px!important;font-size:11px!important;line-height:1!important;white-space:nowrap;flex:0 0 auto;border-radius:9px!important;}
+#panelGoogleAds .ads-condition-head button:disabled{opacity:.45;}
+#panelGoogleAds .ads-threshold{display:grid;grid-template-columns:minmax(0,1fr) 62px minmax(64px,96px) 32px;gap:6px;align-items:center;margin-top:8px;}
+#panelGoogleAds .ads-threshold select,#panelGoogleAds .ads-threshold input{min-height:38px!important;height:38px!important;}
+#panelGoogleAds .ads-threshold select[data-operator]{padding:0 22px 0 10px!important;background-position:right 7px center!important;background-size:12px 12px!important;text-align:center;}
+#panelGoogleAds .ads-threshold input{padding:0 8px!important;}
+#panelGoogleAds .ads-threshold button{width:32px!important;min-width:32px!important;height:32px!important;min-height:32px!important;padding:0!important;border:0!important;border-radius:8px!important;background:transparent!important;box-shadow:none!important;color:var(--muted)!important;font-size:18px!important;line-height:1!important;display:grid;place-items:center;cursor:pointer;}
+#panelGoogleAds .ads-threshold button:hover,#panelGoogleAds .ads-threshold button:focus-visible{background:rgba(255,99,88,.14)!important;color:#ffb5ac!important;}
+#panelGoogleAds .ads-filter-footer{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-top:12px;}
+#panelGoogleAds .ads-filter-footer p{margin:0;flex:1;min-width:0;}
 #panelGoogleAds .ads-report-note{color:var(--muted);font-size:11px;line-height:1.5;margin:10px 0;}
 #panelGoogleAds #adsStatus{font-size:11px;line-height:1.5;overflow-wrap:anywhere;min-height:18px;}
 #panelGoogleAds #adsStatus.ads-status--error{color:#ffb5ac;}
@@ -56,8 +71,9 @@
 #panelGoogleAds .ads-trend,#panelGoogleAds .ads-table-section{margin-top:18px;}
 #panelGoogleAds .ads-section-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px;justify-content:space-between;margin-bottom:10px;}
 #panelGoogleAds .ads-section-head label{display:flex;align-items:center;gap:7px;font-size:10px;color:var(--muted);margin-left:auto;}
-#panelGoogleAds .ads-section-head select{width:auto;min-height:30px;padding:4px 7px;font-size:11px;}
-#panelGoogleAds .ads-section-head button{font-size:10px;padding:5px 8px;min-height:30px;}
+#panelGoogleAds .ads-section-head h4{margin-right:auto;}
+#panelGoogleAds .ads-section-head label{margin-left:0;}
+#panelGoogleAds .ads-section-head select,#panelGoogleAds .ads-table-tools select{width:auto;min-width:72px;min-height:32px!important;height:32px!important;padding:0 28px 0 10px!important;background-position:right 9px center!important;background-size:12px 12px!important;font-size:11px!important;border-radius:9px!important;}
 #panelGoogleAds #adsChart svg{width:100%;height:auto;display:block;overflow:visible;}
 #panelGoogleAds #adsChart text{fill:var(--muted);font-size:10px;}
 #panelGoogleAds .ads-gridline{stroke:rgba(255,255,255,.09);stroke-width:1;}
@@ -66,14 +82,20 @@
 #panelGoogleAds #adsChart circle{fill:var(--accent);opacity:.45;}
 #panelGoogleAds #adsChart circle.is-previous{fill:#a3b6ab;}
 #panelGoogleAds #adsChart circle:hover{opacity:1;r:5;}
-#panelGoogleAds .ads-table-tools{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;}
+#panelGoogleAds .ads-table-tools{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;margin-bottom:2px;}
 #panelGoogleAds .ads-table-tools>label{display:flex;flex-direction:column;gap:4px;font-size:10px;color:var(--muted);}
-#panelGoogleAds .ads-table-search{flex:1;min-width:120px;}
+#panelGoogleAds .ads-table-search{flex:1 1 160px;min-width:0;}
+#panelGoogleAds .ads-table-tools input[type=search]{min-height:32px!important;height:32px!important;border-radius:9px!important;}
 #panelGoogleAds .ads-columns{position:relative;font-size:11px;}
-#panelGoogleAds .ads-columns summary{cursor:pointer;min-height:36px;padding:10px;border:1px solid rgba(255,255,255,.12);border-radius:8px;}
-#panelGoogleAds .ads-columns>div{position:absolute;top:calc(100% + 5px);right:0;z-index:30;width:220px;max-height:240px;overflow:auto;padding:10px;background:#111713;border:1px solid rgba(255,255,255,.15);border-radius:8px;box-shadow:0 8px 28px #0008;}
-#panelGoogleAds .ads-columns label{display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px;}
-#panelGoogleAds .ads-columns input{width:14px;height:14px;min-height:0;accent-color:var(--accent);}
+#panelGoogleAds .ads-columns>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid rgba(255,255,255,.12);border-radius:9px;background:rgba(118,118,128,.18);white-space:nowrap;user-select:none;}
+#panelGoogleAds .ads-columns>summary::-webkit-details-marker{display:none;}
+#panelGoogleAds .ads-columns>summary::after{content:'';width:6px;height:6px;border-right:1.6px solid currentColor;border-bottom:1.6px solid currentColor;transform:translateY(-2px) rotate(45deg);opacity:.7;transition:transform .16s ease;}
+#panelGoogleAds .ads-columns[open]>summary::after{transform:translateY(1px) rotate(225deg);}
+#panelGoogleAds .ads-columns>summary small{color:var(--muted);font-size:10px;}
+#panelGoogleAds .ads-columns>div{position:absolute;top:calc(100% + 6px);right:0;z-index:30;width:min(240px,calc(100vw - 40px));max-height:280px;overflow:auto;overscroll-behavior:contain;padding:6px;background:#111713;border:1px solid rgba(255,255,255,.15);border-radius:10px;box-shadow:0 10px 30px #000a;}
+#panelGoogleAds .ads-columns label{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:6px;font-size:11px;cursor:pointer;line-height:1.3;}
+#panelGoogleAds .ads-columns label:hover{background:rgba(255,255,255,.05);}
+#panelGoogleAds .ads-columns input[type=checkbox]{flex:0 0 14px;width:14px!important;height:14px!important;min-height:0!important;margin:0;padding:0!important;accent-color:var(--accent);}
 #panelGoogleAds .ads-table-scroll{overflow:auto;max-height:500px;border-top:1px solid rgba(255,255,255,.1);border-bottom:1px solid rgba(255,255,255,.1);}
 #panelGoogleAds table{border-collapse:collapse;width:100%;font-size:11px;font-variant-numeric:tabular-nums;}
 #panelGoogleAds th{position:sticky;top:0;z-index:1;background:#111713;text-align:left;white-space:nowrap;border-bottom:1px solid rgba(255,255,255,.14);}

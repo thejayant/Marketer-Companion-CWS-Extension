@@ -188,7 +188,7 @@ code{
           <path d="M12 7h.01"></path>
         </svg>
       </div>
-      <p><strong>Summary:</strong> Marketer Companion analyses the active page and, when you choose to connect them, reads reporting data from Google Search Console, Google Analytics 4, and CallRail. The developer does not sell your data or operate a server that receives it. Data is processed in the extension, in your browser, and by the services you deliberately connect.</p>
+      <p><strong>Summary:</strong> Marketer Companion analyses the active page and, when you choose to connect them, reads reporting data from Google Search Console, Google Analytics 4, Google Ads, Google Business Profile, Google Merchant Center, and CallRail. Business Profile changes are sent only after you preview and explicitly submit them. Marketer Companion does not collect your data: there is no developer server to collect it to, no analytics, no error reporting and no advertising code. The developer never receives your data and does not sell it. Data is processed in the extension, in your browser, and by the services you deliberately connect.</p>
     </section>
 
     <section class="card">
@@ -196,6 +196,9 @@ code{
       <ul>
         <li><strong>Google Search Console:</strong> Verified site list, URL Inspection results, and Search Analytics aggregates (clicks, impressions, CTR, position).</li>
         <li><strong>Google Analytics (GA4):</strong> Aggregate metrics via the Analytics Data API and property/stream metadata via the Admin API.</li>
+        <li><strong>Google Ads:</strong> Accessible customer IDs and aggregate campaign, ad group, keyword, search-term, asset, cost, click and conversion reporting through the Google Ads API.</li>
+        <li><strong>Google Business Profile:</strong> Authorized accounts and locations, business information, daily performance, monthly search keyword impressions, reviews including reviewer display names and replies, available Google changes, verification status, posts, media and action links. Review replies, posts, selected profile edits and photo additions are submitted only after a preview and an explicit publish action.</li>
+        <li><strong>Google Merchant Center:</strong> Accessible merchant accounts and aggregate product performance, status, pricing and market-insight reports through Merchant API.</li>
         <li><strong>Your email address:</strong> Shown inside the extension UI to indicate the signed-in account (via <code>openid email</code> scope).</li>
         <li><strong>CallRail:</strong> When you enter your own API key, the extension requests the accounts, companies, call-summary metrics, sources, campaign attribution and filters available to that key.</li>
         <li><strong>CallRail individual calls:</strong> When you open the Calls view, the extension additionally requests the call records for the selected range. These include caller name, caller phone number, caller city and state, tracking number, call duration, answered status, device, lead status, source, campaign, keywords, landing page and referrer.</li>
@@ -221,7 +224,9 @@ code{
         <li><strong>Google authentication (default):</strong> OAuth access tokens are managed by Chrome's <code>chrome.identity</code> service and are not saved by the extension in persistent local storage. The signed-in email may be stored locally so the extension can show which account is connected.</li>
         <li><strong>Google authentication (multi-account mode):</strong> If multi-account sign-in has been configured for this installation, the extension uses an authorisation-code flow with PKCE instead. In that mode an OAuth refresh token and a short-lived access token are stored for each connected account in <code>chrome.storage.local</code>, so that you can switch accounts without signing in again. These tokens never leave your browser except in requests to Google. Removing an account, or signing out, revokes the refresh token with Google and deletes it locally.</li>
         <li><strong>CallRail credential:</strong> The API key is stored in <code>chrome.storage.session</code>, is available only to the extension, and is cleared when the browser session ends or when you choose Disconnect.</li>
-        <li><strong>Report cache:</strong> Property lists, account metadata and report results may be cached in <code>chrome.storage.local</code> to improve speed and reduce API requests. Report caches are limited and refreshed or replaced as you use the extension.</li>
+        <li><strong>Google Ads manager setting:</strong> If supplied, the optional manager customer ID is stored in <code>chrome.storage.session</code> and cleared when the browser session ends or when you choose Clear manager ID. No Google Ads developer token is requested or stored.</li>
+        <li><strong>Business Profile reports:</strong> Business Profile content and calculated results stay in memory. The most recent report is held in the browser's session storage so that reopening the popup does not refetch it; that storage is never written to disk, is scoped to the signed-in Google identity, and is discarded when the browser session ends. It is also cleared on sign-out and account changes. Reports are not saved to the report caches. Only user preferences and explicitly saved client-to-location identifiers are stored persistently. No review text is sent to an AI service.</li>
+        <li><strong>Other report caches:</strong> Property lists, account metadata and report results from other integrations may be cached in <code>chrome.storage.local</code> to improve speed and reduce API requests. Report caches are limited and refreshed or replaced as you use the extension.</li>
         <li><strong>Session report cache:</strong> The reports you have loaded, including CallRail call records and any transcript you opened, are kept in <code>chrome.storage.session</code> so that closing and reopening the popup or side panel does not discard your work. This store is cleared automatically by Chrome when the browser session ends.</li>
         <li><strong>Preferences:</strong> Interface choices, selected properties, date ranges and filters may be stored locally until the extension is removed or the relevant setting is changed.</li>
         <li>Signing out clears the extension's Google account profile, any stored Google tokens, and the Google report caches. Disconnecting CallRail clears the session key and all CallRail caches, including cached call records and transcripts. Removing the extension clears its Chrome-managed storage.</li>
@@ -231,7 +236,7 @@ code{
     <section class="card">
       <h2>Permissions and user control</h2>
       <ul>
-        <li>Google sign-in is initiated only when you click <strong>Connect Google</strong>. The extension requests <code>openid</code>, <code>email</code>, <code>webmasters.readonly</code>, and <code>analytics.readonly</code>.</li>
+        <li>Google sign-in is initiated only when you click <strong>Connect Google</strong>. The extension requests <code>openid</code>, <code>email</code>, <code>webmasters.readonly</code>, <code>analytics.readonly</code>, <code>adwords</code>, <code>content</code>, and <code>business.manage</code>. Business Profile's scope permits management; the interface requires explicit submission for any change.</li>
         <li><code>activeTab</code> and <code>scripting</code> are used to inspect only the page you are actively viewing when you invoke an applicable feature. The extension does not request permanent access to all browsing history.</li>
         <li>You can use page-level audit features without connecting Google or CallRail, and you can disconnect either service independently.</li>
       </ul>

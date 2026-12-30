@@ -1,19 +1,19 @@
-# Chrome Web Store submission — Marketer Companion 0.8.5
+# Chrome Web Store submission — Marketer Companion 0.8.6
 
-Build with `node build.js`, upload `marketer-companion-0.8.5.zip`.
-Listing copy to paste lives in `STORE-LISTING-0.8.5.txt`.
+Build with `node build.js`, upload `marketer-companion-0.8.6.zip`.
+Listing copy to paste lives in `STORE-LISTING-0.8.6.txt`.
 
-The package contains only the 26 files the extension loads. `build.js`, the
+The package contains only the 32 files the extension loads. `build.js`, the
 changelogs, this file, `tests/`, `dist/`, `.claude/` and `.playwright-cli/` are
 excluded and validated as excluded on every build.
 
 | | |
 |---|---|
-| Version | `0.8.5` |
-| Version name | `0.8.5 - 151126` |
+| Version | `0.8.6` |
+| Version name | `0.8.6 - 311226` |
 | Extension ID | `lpodioiagjlpncibpgiopfbkpfeffjki` (pinned by `key` in the manifest) |
 | Minimum Chrome | 116 |
-| Package | 26 files, ~302 KB |
+| Package | 32 files, ~348 KB |
 
 ---
 
@@ -86,7 +86,7 @@ need to update the redirect URI to `https://<published-id>.chromiumapp.org/`.
 
 ### 4. Screenshots
 At least one, 1280×800 or 640×400. The shot list and captions are in
-`STORE-LISTING-0.8.5.txt`. Use a demo account: no real client names, no personal
+`STORE-LISTING-0.8.6.txt`. Use a demo account: no real client names, no personal
 email in the footer.
 
 ### 5. Reviewer access
@@ -128,6 +128,9 @@ either a demo account or a screen recording ready if they ask.
   browser.
 - **sidePanel** — Opens the same interface in Chrome's side panel so a report
   stays visible while the user browses.
+- **offscreen** — Keeps a call recording playing after the popup is closed. The
+  offscreen document is opened only when the user presses Play on a CallRail
+  recording and does nothing else.
 
 ### Host permission justifications
 
@@ -151,7 +154,7 @@ either a demo account or a screen recording ready if they ask.
 - `mybusinessverifications.googleapis.com`,
   `mybusinessplaceactions.googleapis.com` — verification status and action-link
   diagnostics shown in the location inspector.
-- `api.callrail.com` — call records, sources and transcripts for the user's own
+- `api.callrail.com` — call records, sources, transcripts and recordings for the user's own
   CallRail account, using an API key they enter themselves.
 
 ### Remote code
@@ -173,7 +176,8 @@ Declare **yes** for:
   the user enters (held for the browser session only).
 - **Website content** — the active tab's title, headings, meta tags, links,
   images and structured data, read only on a user action for the audits.
-- **Personal communications** — CallRail call records and transcripts, and
+- **Personal communications** — CallRail call records, transcripts and
+  recordings (streamed on request, never saved), and
   Business Profile customer reviews, are displayed in their panels.
 
 Declare **no** for health, financial and payment information, location, and web
@@ -229,7 +233,8 @@ Tick all three certifications truthfully:
   store; the build now writes entries itself and fails if any name regresses.
 - `privacy.html` states plainly that no data is collected and that there is no
   developer server.
-- 74 automated tests pass (`node --test tests/ads-reporting.test.mjs
+- 95 automated tests pass (`node --test tests/ads-reporting.test.mjs
+  tests/call-audio.test.mjs
   tests/gbp-reporting.test.mjs tests/net.test.mjs tests/services.test.mjs
   tests/worker.test.mjs`): pagination past the first page, repeated page
   tokens, partial location failures, quota retries, cross-account isolation,

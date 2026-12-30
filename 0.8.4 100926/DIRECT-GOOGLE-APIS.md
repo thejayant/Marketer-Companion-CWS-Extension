@@ -1,6 +1,6 @@
 # Direct Google Ads and Merchant API integration
 
-Version 0.8.5 calls Google directly. It does not use an MCP server, proxy, or
+Version 0.8.6 calls Google directly. It does not use an MCP server, proxy, or
 developer-controlled backend.
 
 ## Google Ads

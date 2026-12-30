@@ -175,7 +175,7 @@ code{
         <path d="M5 13l4 4L19 7"/>
       </svg>
     </div>
-    <p class="meta">Last updated: 6 August 2026 · Version 0.8.0</p>
+    <p class="meta">Last updated: 31 December 2026 · Version 0.8.6</p>
   </header>
 
   <main class="content">
@@ -202,7 +202,7 @@ code{
         <li><strong>Your email address:</strong> Shown inside the extension UI to indicate the signed-in account (via <code>openid email</code> scope).</li>
         <li><strong>CallRail:</strong> When you enter your own API key, the extension requests the accounts, companies, call-summary metrics, sources, campaign attribution and filters available to that key.</li>
         <li><strong>CallRail individual calls:</strong> When you open the Calls view, the extension additionally requests the call records for the selected range. These include caller name, caller phone number, caller city and state, tracking number, call duration, answered status, device, lead status, source, campaign, keywords, landing page and referrer.</li>
-        <li><strong>CallRail recordings and transcripts:</strong> When you expand a single call, the extension requests that call's detail record. If your CallRail plan includes call transcription, that record contains the machine-generated transcript, an automated call summary and call highlights, and these are displayed inside the extension. Recording audio is not downloaded or played by the extension; the recording link opens in CallRail.</li>
+        <li><strong>CallRail recordings and transcripts:</strong> When you expand a single call, the extension requests that call's detail record. If your CallRail plan includes call transcription, that record contains the machine-generated transcript, an automated call summary and call highlights, and these are displayed inside the extension. When you press Play, the extension asks CallRail for the address of that recording and streams the audio from CallRail to your browser. Playback continues after you close the popup, until the recording ends or you pause or stop it; the toolbar icon shows a ▶ mark meanwhile. The audio and its address are not saved by the extension.</li>
         <li><strong>Active-page data:</strong> Only after you open or use a page-analysis feature, the extension may inspect the current page's URL, HTML metadata, headings, links, images, canonical and robots directives, structured data, scripts, iframes, marketing-tag identifiers, and related response information needed to produce the requested audit.</li>
       </ul>
     </section>
@@ -211,7 +211,7 @@ code{
       <h2>How data is used</h2>
       <ul>
         <li>Google data is used only to display the Search Console and GA4 reports and diagnostics you request.</li>
-        <li>CallRail data is used only to display and export the attribution, call-summary, individual-call and transcript views you request.</li>
+        <li>CallRail data is used only to display and export the attribution, call-summary, individual-call, transcript and recording views you request.</li>
         <li>Caller personal data (names, phone numbers, locations and transcript text) is displayed for the call you open and is held only in the extension's memory and the session cache described below. It is never sent anywhere other than back to CallRail's own API.</li>
         <li>Active-page data is used only to create on-page SEO, structured-data, indexing, redirect and marketing-tag diagnostics inside the extension.</li>
         <li>The extension sends requests directly from your browser to Google APIs, CallRail APIs, and the public page or validator you deliberately ask it to open or inspect. No data is sent to a developer-controlled analytics, advertising or profiling service.</li>
@@ -238,6 +238,7 @@ code{
       <ul>
         <li>Google sign-in is initiated only when you click <strong>Connect Google</strong>. The extension requests <code>openid</code>, <code>email</code>, <code>webmasters.readonly</code>, <code>analytics.readonly</code>, <code>adwords</code>, <code>content</code>, and <code>business.manage</code>. Business Profile's scope permits management; the interface requires explicit submission for any change.</li>
         <li><code>activeTab</code> and <code>scripting</code> are used to inspect only the page you are actively viewing when you invoke an applicable feature. The extension does not request permanent access to all browsing history.</li>
+        <li><code>offscreen</code> is used only to keep a CallRail recording you started playing after the popup is closed.</li>
         <li>You can use page-level audit features without connecting Google or CallRail, and you can disconnect either service independently.</li>
       </ul>
     </section>

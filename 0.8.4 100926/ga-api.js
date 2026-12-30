@@ -115,7 +115,20 @@ export function createGaApi({ request }) {
   }
 
   async function listWebStreams(propertyId){
-    return await request(`https://analyticsadmin.googleapis.com/v1beta/properties/${propertyId}/webDataStreams`, { retry: true });
+    // The Admin API lists every stream type together; web streams are the ones
+    // that carry webStreamData.
+    const streams = await pagedList(() => {
+      const url = new URL(`https://analyticsadmin.googleapis.com/v1beta/properties/${propertyId}/dataStreams`);
+      url.searchParams.set("pageSize", "200");
+      return url;
+    }, "dataStreams");
+    return {
+      webDataStreams: streams.filter(stream => stream.webStreamData).map(stream => ({
+        name: stream.name || "",
+        measurementId: stream.webStreamData.measurementId || "",
+        defaultUri: stream.webStreamData.defaultUri || ""
+      }))
+    };
   }
 
   async function runReport(propertyId, startDate, endDate, dimension, dimensions, metrics, inListFilter, rowLimit, orderByMetric){

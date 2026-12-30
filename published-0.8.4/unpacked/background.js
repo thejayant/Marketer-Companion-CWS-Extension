@@ -2,6 +2,28 @@
 // Google auth via chrome.identity.getAuthToken(), GSC, GA4, CallRail
 
 import * as CFG from "./config.js";
+import { createAdsApi, adsId } from "./ads-api.js";
+import { createGbpApi } from "./gbp-api.js";
+
+const gbpApi = createGbpApi({ assertContext:async scope=>{
+  if (!scope || scope !== await getGoogleCacheScope()) throw new Error('Google account changed. Reopen the draft before submitting.');
+}, request: async (url, options={}) => {
+  return await withScopeRetry(async () => {
+    const response = await apiFetch(null, url, {cache:'no-store',...options});
+    const text = await response.text();
+    return text.trim() ? JSON.parse(text) : {};
+  });
+} });
+
+// A long Business Profile run (reviews and media paginate, keywords fetch one
+// month at a time) can outlive the service worker's idle timeout, which aborts
+// in-flight fetches as "Failed to fetch". While the panel holds this port open
+// the worker stays alive; the port closes when the run ends or the popup does.
+chrome.runtime.onConnect.addListener(port => {
+  if (port.name !== "keepalive") return;
+  const tick = setInterval(() => { try { port.postMessage({ alive: Date.now() }); } catch (_) {} }, 20000);
+  port.onDisconnect.addListener(() => clearInterval(tick));
+});
 
 const CLIENT_ID = CFG.CLIENT_ID; // kept for diagnostics / manifest parity
 const SCOPES = CFG.SCOPES; // kept for diagnostics / manifest parity
@@ -774,6 +796,99 @@ async function apiFetch(token, url, opt = {}){
     throw httpResponseError(r, txt);
   }
   return r;
+}
+
+// ---------- Google Ads API + Merchant API ----------
+// These integrations call Google's REST APIs directly. Google OAuth is shared
+// with GSC/GA4. Since 9 Sep 2026 Ads API access belongs to the Cloud project
+// that owns the OAuth client; developer-token headers are no longer required.
+const ADS_API_VERSION = "v25";
+const ADS_CONFIG_KEY = "googleAdsApiConfig";
+
+async function getGoogleAdsConfig(){
+  const session = (await sensitiveSession.get(ADS_CONFIG_KEY))[ADS_CONFIG_KEY] || {};
+  return {
+    loginCustomerId:String(session.loginCustomerId || "").replace(/\D/g, "")
+  };
+}
+async function setGoogleAdsConfig(value){
+  const next = {
+    loginCustomerId:adsId(value?.loginCustomerId, 'Manager customer ID', true)
+  };
+  if (next.loginCustomerId) await sensitiveSession.set({ [ADS_CONFIG_KEY]:next });
+  else await sensitiveSession.remove(ADS_CONFIG_KEY);
+  return { loginCustomerId:next.loginCustomerId };
+}
+function cleanNumericId(value, label){
+  const id = String(value || "").replace(/\D/g, "");
+  if (!id) throw new Error(`${label} is required.`);
+  return id;
+}
+function cleanIsoDate(value, label){
+  const date = String(value || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`${label} is invalid.`);
+  return date;
+}
+async function googleAdsFetch(path, options={}, loginCustomerId=''){
+  const headers = Object.assign({}, options.headers || {});
+  if (loginCustomerId) headers["login-customer-id"] = loginCustomerId;
+  return await withScopeRetry(async () => {
+    const response = await apiFetch(null, `https://googleads.googleapis.com/${ADS_API_VERSION}/${path}`, Object.assign({}, options, { headers }));
+    return await response.json();
+  });
+}
+const adsApi = createAdsApi({ request:googleAdsFetch, getConfig:getGoogleAdsConfig });
+async function googleAdsListCustomers(){ return await adsApi.listCustomers(); }
+async function googleAdsRunPreset(input){
+  try { return await adsApi.run(input); }
+  catch(error){ if (!error.httpStatus) error.userMessage = error.message; throw error; }
+}
+
+async function merchantFetch(path, options={}){
+  return await withScopeRetry(async () => {
+    const response = await apiFetch(null, `https://merchantapi.googleapis.com/${path}`, options);
+    return await response.json();
+  });
+}
+async function merchantListAccounts(){
+  const data = await merchantFetch("accounts/v1/accounts?pageSize=500");
+  return { accounts:data.accounts || [], nextPageToken:data.nextPageToken || "" };
+}
+function merchantPresetQuery(preset, { startDate, endDate, countryCode, categoryId, marketingMethod }){
+  const start = cleanIsoDate(startDate, "Start date");
+  const end = cleanIsoDate(endDate, "End date");
+  const country = String(countryCode || "US").trim().toUpperCase();
+  const needsCountry = ["price_competitiveness", "best_sellers", "competitive_visibility"].includes(preset);
+  if (needsCountry && !/^[A-Z]{2}$/.test(country)) throw new Error("Report country must be a two-letter code.");
+  const category = ["best_sellers", "competitive_visibility"].includes(preset)
+    ? cleanNumericId(categoryId || "166", "Google product category ID") : "166";
+  const weeklyDateValue = new Date(`${end}T00:00:00Z`);
+  weeklyDateValue.setUTCDate(weeklyDateValue.getUTCDate() - ((weeklyDateValue.getUTCDay() + 6) % 7));
+  const weeklyDate = weeklyDateValue.toISOString().slice(0, 10);
+  const method = ["ADS","ORGANIC"].includes(marketingMethod) ? marketingMethod : "";
+  const methodFilter = method ? ` AND marketing_method = '${method}'` : "";
+  const performanceFields = method === "ADS"
+    ? "offer_id, title, brand, marketing_method, customer_country_code, impressions, clicks, click_through_rate"
+    : "offer_id, title, brand, marketing_method, customer_country_code, impressions, clicks, click_through_rate, conversions, conversion_rate, conversion_value";
+  const queries = {
+    product_performance:`SELECT ${performanceFields} FROM product_performance_view WHERE date BETWEEN '${start}' AND '${end}'${methodFilter} ORDER BY clicks DESC LIMIT 250`,
+    product_status:`SELECT offer_id, id, title, brand, availability, price, feed_label, language_code, click_potential, item_issues FROM product_view LIMIT 250`,
+    price_competitiveness:`SELECT id, offer_id, title, brand, price, report_country_code, benchmark_price FROM price_competitiveness_product_view WHERE report_country_code = '${country}' LIMIT 250`,
+    price_insights:`SELECT id, offer_id, title, brand, price, suggested_price, effectiveness, predicted_impressions_change_fraction, predicted_clicks_change_fraction, predicted_conversions_change_fraction FROM price_insights_product_view LIMIT 250`,
+    best_sellers:`SELECT report_date, report_granularity, report_country_code, report_category_id, rank, previous_rank, relative_demand, relative_demand_change, title, brand, inventory_status, brand_inventory_status FROM best_sellers_product_cluster_view WHERE report_date = '${weeklyDate}' AND report_granularity = 'WEEKLY' AND report_country_code = '${country}' AND report_category_id = ${category} ORDER BY rank LIMIT 250`,
+    competitive_visibility:`SELECT report_country_code, report_category_id, traffic_source, domain, is_your_domain, rank, ads_organic_ratio, page_overlap_rate, higher_position_rate, relative_visibility FROM competitive_visibility_competitor_view WHERE date BETWEEN '${start}' AND '${end}' AND report_country_code = '${country}' AND report_category_id = ${category} AND traffic_source = '${method || "ADS"}' ORDER BY rank LIMIT 250`
+  };
+  if (!queries[preset]) throw new Error("Unknown Merchant Center report preset.");
+  return queries[preset];
+}
+async function merchantRunPreset(payload){
+  const accountId = cleanNumericId(payload.accountId, "Merchant Center account ID");
+  const query = merchantPresetQuery(payload.preset, payload);
+  const data = await merchantFetch(`reports/v1/accounts/${accountId}/reports:search`, {
+    method:"POST",
+    body:JSON.stringify({ query, pageSize:250 })
+  });
+  return { rows:data.results || [], nextPageToken:data.nextPageToken || "" };
 }
 
 async function withScopeRetry(run) {
@@ -1589,6 +1704,7 @@ function classifyError(err, context = {}){
   const wrap = (code, message, retryable=false) => ({
     code, message, retryable, retryAfterSeconds: retrySeconds, detail: detail.slice(0, 400)
   });
+  if (err?.userMessage) return wrap('ads_report', err.userMessage);
 
   const retryMessage = retrySeconds
     ? `Try again in ${retrySeconds < 60 ? `${retrySeconds} seconds` : `${Math.ceil(retrySeconds / 60)} minutes`}.`
@@ -1637,6 +1753,9 @@ function classifyError(err, context = {}){
 }
 
 const ROUTE_SOURCES = {
+  gbpDiscover: "Business Profile",
+  gbpRunLocation: "Business Profile",
+  gbpWrite: "Business Profile",
   listSites: "Search Console",
   inspect: "Search Console",
   perf: "Search Console",
@@ -1644,6 +1763,11 @@ const ROUTE_SOURCES = {
   gaListKeyEvents: "GA4",
   gaReport: "GA4",
   gaDetectFromTab: "GA4",
+  googleAdsListCustomers: "Google Ads",
+  googleAdsRunPreset: "Google Ads",
+  googleAdsGetOptions: "Google Ads",
+  merchantListAccounts: "Merchant Center",
+  merchantRunPreset: "Merchant Center",
   callrailListAccounts: "CallRail",
   callrailListCompanies: "CallRail",
   callrailCallSummary: "CallRail",
@@ -1656,6 +1780,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try{
       if (msg.type === "ping") return sendResponse({ ok:true, data:"pong" });
+      if (msg.type === "gbpDiscover") return sendResponse({ ok:true, data:await gbpApi.discover() });
+      if (msg.type === "gbpRunLocation") return sendResponse({ ok:true, data:await gbpApi.run(msg) });
+      if (msg.type === "gbpWrite") {
+        if (!msg.expectedEmail || msg.expectedEmail.toLowerCase() !== String(await getActiveEmail()).toLowerCase()) throw new Error('Google account changed. Reopen the draft before submitting.');
+        return sendResponse({ ok:true, data:await gbpApi.write({...msg,authScope:await getGoogleCacheScope()}) });
+      }
 
       if(msg.type === "listSites"){
         const result = await listSitesCached({ forceRefresh: !!msg.forceRefresh });
@@ -1747,6 +1877,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const { propertyId, startDate, endDate, dimension, dimensions, metrics, inListFilter, rowLimit, orderByMetric } = msg;
         const result = await gaRunReportCached({ propertyId, startDate, endDate, dimension, dimensions, metrics, inListFilter, rowLimit, orderByMetric }, { forceRefresh: !!msg.forceRefresh });
         return sendResponse({ ok:true, data: result.data, cache: result.cache });
+      }
+
+      // Direct Google Ads API and Merchant API integrations.
+      if (msg.type === "googleAdsGetConfig"){
+        const config = await getGoogleAdsConfig();
+        return sendResponse({ ok:true, data:{ loginCustomerId:config.loginCustomerId } });
+      }
+      if (msg.type === "googleAdsSetConfig"){
+        return sendResponse({ ok:true, data:await setGoogleAdsConfig(msg) });
+      }
+      if (msg.type === "googleAdsListCustomers"){
+        return sendResponse({ ok:true, data:await googleAdsListCustomers() });
+      }
+      if (msg.type === "googleAdsRunPreset"){
+        return sendResponse({ ok:true, data:await googleAdsRunPreset(msg) });
+      }
+      if (msg.type === "googleAdsGetOptions"){
+        return sendResponse({ ok:true, data:await adsApi.options(msg) });
+      }
+      if (msg.type === "merchantListAccounts"){
+        return sendResponse({ ok:true, data:await merchantListAccounts() });
+      }
+      if (msg.type === "merchantRunPreset"){
+        return sendResponse({ ok:true, data:await merchantRunPreset(msg) });
       }
 
       // CallRail

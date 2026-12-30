@@ -1,5 +1,9 @@
 <!doctype html>
-<html data-mode="popup">
+<!--
+  panel.html is GENERATED from popup.html by build.js.
+  Edit popup.html; data-mode="panel" activates the side-panel presentation.
+-->
+<html data-mode="panel">
 <head>
   <meta charset="utf-8" />
   <title>Marketer Companion</title>
@@ -8121,7 +8125,70 @@ html[data-mode="panel"] .cell.date-range-slot .switch-inline.range-compare .swit
   accent-color:rgb(25,195,125);
 }
 
+/* Direct marketing reports use the same compact control language as the
+   performance panels; account reload belongs with the account picker. */
+#panelGoogleAds .marketing-controls,
+#panelMerchant .marketing-controls{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:7px;
+  align-items:start;
+}
+#panelGoogleAds .marketing-controls > .field-shell,
+#panelMerchant .marketing-controls > .field-shell{
+  min-width:0;
+  padding:7px 8px 8px !important;
+  gap:4px !important;
+  border:1px solid rgba(255,255,255,.065) !important;
+  border-radius:11px !important;
+  background:rgba(2,10,5,.34) !important;
+}
+#panelGoogleAds .marketing-controls > .field-shell > span:first-child,
+#panelMerchant .marketing-controls > .field-shell > span:first-child,
+.marketing-field-head > span{
+  color:var(--text-3) !important;
+  font-size:9px !important;
+  font-weight:800 !important;
+  line-height:1.15 !important;
+  letter-spacing:.55px !important;
+  text-transform:uppercase !important;
+}
+.marketing-field-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:16px;}
+.marketing-field-head > .btn-icon{width:24px !important;min-width:24px !important;height:24px !important;min-height:24px !important;padding:4px !important;}
+.marketing-field-head > .btn-icon svg{width:14px;height:14px;}
+#panelGoogleAds .marketing-controls > .marketing-account,
+#panelMerchant .marketing-controls > .marketing-account{grid-column:1 / -1;}
+#panelMerchant #merchantRangeField{grid-column:1 / -1;}
+#panelMerchant .marketing-context{grid-template-columns:repeat(2,minmax(0,1fr));}
+#panelGoogleAds .marketing-controls select,
+#panelMerchant .marketing-controls select,
+#panelMerchant .marketing-controls input{min-width:0;width:100%;}
+#panelGoogleAds .marketing-controls .date-range-trigger,
+#panelMerchant .marketing-controls .date-range-trigger{min-width:0;}
+#panelMerchant{container:merchant-panel / inline-size;}
+@container merchant-panel (min-width:620px){
+  #panelMerchant .marketing-controls--merchant{grid-template-columns:minmax(0,1.15fr) minmax(0,.8fr) minmax(0,1.4fr);}
+  #panelMerchant #merchantRangeField{grid-column:auto;}
+}
+.marketing-overview{padding:10px 12px;border:1px solid rgba(255,255,255,.07);border-radius:13px;background:rgba(2,10,5,.34);}
+.marketing-overview > p{margin:0 0 9px;color:var(--muted);font-size:11px;}
+.marketing-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;}
+.marketing-metrics > div{display:flex;flex-direction:column;gap:4px;min-width:0;}
+.marketing-metrics > div + div{border-left:1px solid rgba(255,255,255,.08);padding-left:10px;}
+.marketing-metrics span{color:var(--text-3);font-size:9px;font-weight:800;letter-spacing:.55px;text-transform:uppercase;}
+.marketing-metrics strong{color:var(--text);font-size:18px;line-height:1.2;font-variant-numeric:tabular-nums;}
+@media (max-width:540px){.marketing-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}.marketing-metrics > div:nth-child(3){border-left:0;padding-left:0;}}
+
+/* Show the supplied chevrons for the two sidebar states. */
+.shell.sidebar-collapsed #collapseSidebar .icon-collapse,
+.shell:not(.sidebar-collapsed) #collapseSidebar .icon-expand{display:none;}
+.shell.sidebar-collapsed #collapseSidebar .icon-expand{transform:rotate(180deg);}
+.shell:not(.sidebar-collapsed) #collapseSidebar .icon-collapse{transform:none;}
+
 </style>
+<link rel="stylesheet" href="ads-reporting.css">
+<link rel="stylesheet" href="gbp-reporting.css">
+<link rel="stylesheet" href="report-results.css">
 </head>
 <body>
 <div class="fx-blobs" aria-hidden="true"></div>
@@ -8169,69 +8236,87 @@ html[data-mode="panel"] .cell.date-range-slot .switch-inline.range-compare .swit
   <div class="body">
     <!-- Sidebar -->
     <aside class="sidebar glass inner-stroke">
-  <div class="side-head"><button id="collapseSidebar" class="icon-btn" title="Toggle navigation" aria-label="Toggle navigation"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg></button></div>
+  <div class="side-head"><button id="collapseSidebar" class="icon-btn" title="Toggle navigation" aria-label="Toggle navigation">
+    <svg class="icon-expand" aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+    <svg class="icon-collapse" aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg>
+  </button></div>
   <div class="nav">
     <!-- Performance (trend up) -->
     <button id="navBlend" title="Blended page view">
-      <svg aria-hidden="true" focusable="false"
-           viewBox="0 0 24 24" fill="none" stroke="currentColor"
-           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="9" cy="9" r="5"></circle><circle cx="15" cy="15" r="5"></circle>
+            <svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="12 2 2 7 12 12 22 7 12 2"/>
+        <polyline points="2 17 12 22 22 17"/>
+        <polyline points="2 12 12 17 22 12"/>
       </svg>
       <span>Blended View</span>
     </button>
     <button id="navPerf" class="active" title="Performance">
-      <svg aria-hidden="true" focusable="false"
-           viewBox="0 0 24 24" fill="none" stroke="currentColor"
-           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M3 17l6-6 4 4 8-8"></path>
+            <svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/>
+        <polyline points="16 7 22 7 22 13"/>
       </svg>
       <span>Google Search Console</span>
     </button>
 
     <!-- Analytics (bars) -->
     <button id="navAnalytics" title="Analytics">
-      <svg aria-hidden="true" focusable="false"
-           viewBox="0 0 24 24" fill="none" stroke="currentColor"
-           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M3 20h18"></path>
-        <path d="M6 20V10"></path>
-        <path d="M12 20V6"></path>
-        <path d="M18 20v-6"></path>
+            <svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 3v18h18"/>
+        <path d="M18 17V9"/>
+        <path d="M13 17V5"/>
+        <path d="M8 17v-3"/>
       </svg>
       <span>Google Analytics</span>
     </button>
 
+    <button id="navGoogleAds" title="Google Ads">
+            <svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m3 11 18-5v12L3 14v-3z"/>
+        <path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>
+      </svg>
+      <span>Google Ads</span>
+    </button>
+
+    <button id="navGbp" title="Google Business Profile">
+      <svg aria-hidden="true" focusable="false" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l2-6h14l2 6M3 9v2a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0V9M5 14v7h14v-7M9 21v-6h6v6"/><path d="M3 9h18"/></svg>
+      <span>Business Profile</span>
+    </button>
+    <button id="navMerchant" title="Merchant Center">
+            <svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/>
+        <path d="M3 6h18"/>
+        <path d="M16 10a4 4 0 0 1-8 0"/>
+      </svg>
+      <span>Merchant Center</span>
+    </button>
+
     <!-- CallRail (phone) -->
     <button id="navCallRail" title="CallRail">
-      <svg aria-hidden="true" focusable="false"
-           viewBox="0 0 24 24" fill="none" stroke="currentColor"
-           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.6a2 2 0 0 1-.5 2.1L8 9.6a16 16 0 0 0 6 6l1.2-1.2a2 2 0 0 1 2.1-.5c.8.3 1.7.5 2.6.6A2 2 0 0 1 22 16.9z" />
+            <svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>
+        <path d="M14.05 2a9 9 0 0 1 8 7.94"/>
+        <path d="M14.05 6A5 5 0 0 1 18 10"/>
       </svg>
       <span>CallRail</span>
     </button>
 
     <!-- Indexing -->
     <button id="navIndex" title="Indexing">
-      <svg aria-hidden="true" focusable="false"
-           viewBox="0 0 24 24" fill="none" stroke="currentColor"
-           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="11" cy="11" r="6.5"></circle>
-        <path d="M20 20L15.8 15.8"></path>
+            <svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="8"/>
+        <path d="m21 21-4.3-4.3"/>
       </svg>
       <span>Indexing</span>
     </button>
 
     <!-- On-Page (file text) -->
     <button id="navOnPage" title="On-Page">
-      <svg aria-hidden="true" focusable="false"
-           viewBox="0 0 24 24" fill="none" stroke="currentColor"
-           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M14 2H8a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8z"></path>
-        <path d="M14 2v6h6"></path>
-        <path d="M9 13h6"></path>
-        <path d="M9 17h4"></path>
+            <svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>
+        <path d="M14 2v4a2 2 0 0 0 2 2h4"/>
+        <path d="M10 9H8"/>
+        <path d="M16 13H8"/>
+        <path d="M16 17H8"/>
       </svg>
       <span>On-Page</span>
     </button>
@@ -8239,14 +8324,10 @@ html[data-mode="panel"] .cell.date-range-slot .switch-inline.range-compare .swit
 
 
     <button id="navStructuredData" title="Structured Data">
-      <svg aria-hidden="true" focusable="false"
-           viewBox="0 0 24 24" fill="none" stroke="currentColor"
-           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M7 4h10"></path>
-        <path d="M5 8h14"></path>
-        <path d="M9 12h6"></path>
-        <path d="M4 16h16"></path>
-        <path d="M7 20h10"></path>
+            <svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m18 16 4-4-4-4"/>
+        <path d="m6 8-4 4 4 4"/>
+        <path d="m14.5 4-5 16"/>
       </svg>
       <span>Structured Data</span>
     </button>
@@ -8254,11 +8335,9 @@ html[data-mode="panel"] .cell.date-range-slot .switch-inline.range-compare .swit
     
 
     <button id="navSettings" title="Settings">
-      <svg aria-hidden="true" focusable="false"
-           viewBox="0 0 24 24" fill="none" stroke="currentColor"
-           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="3"></circle>
-        <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9A1.7 1.7 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9c0 .66.39 1.25 1 1.5.17.07.35.1.54.1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"></path>
+            <svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+        <circle cx="12" cy="12" r="3"/>
       </svg>
       <span>Settings</span>
     </button>
@@ -8813,6 +8892,79 @@ html[data-mode="panel"] .cell.date-range-slot .switch-inline.range-compare .swit
           <button id="crRefreshLists" class="visually-hidden" type="button" tabindex="-1" aria-hidden="true"></button>
         </section>
 
+        <!-- Google Ads -->
+        <section id="panelGbp" class="section panel-shell hidden" aria-label="Google Business Profile workspace"></section>
+        <section id="panelGoogleAds" class="section panel-shell hidden">
+          <div class="panel-top">
+            <div><span class="eyebrow">Advertising</span><h3>Google Ads</h3><p>Reports and diagnostics.</p></div>
+            <div class="context-actions"><button id="adsRun" class="btn-top btn-run" type="button" disabled>Run report</button></div>
+          </div>
+          <div class="ads-controls">
+            <div class="ads-account">
+              <div class="ads-account-head"><label for="adsCustomer">Google Ads account</label><button id="adsRefreshAccounts" class="btn-top btn-icon" type="button" title="Reload accounts" aria-label="Reload Google Ads accounts"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 8a8 8 0 1 0 1 6"/><path d="M20 4v4h-4"/></svg></button></div>
+              <select id="adsCustomer"><option value="">Load accessible accounts</option></select>
+              <span id="adsAccountMeta" class="ads-account-meta">Choose a client account</span>
+            </div>
+            <label><span>Report</span><select id="adsPreset"><option value="account_overview">Account overview</option></select></label>
+            <label><span>Date range</span><select id="adsRange"><option value="yesterday">Yesterday</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="this_month">This month · includes today</option><option value="last_month">Last month</option><option value="year_to_date">Year to date · includes today</option><option value="custom">Custom dates</option></select></label>
+            <label><span>Compare with</span><select id="adsCompare"><option value="none">No comparison</option><option value="previous_period">Previous period</option><option value="previous_year">Previous year</option><option value="custom">Custom period</option></select></label>
+            <div id="adsCustom" class="ads-date-pair" hidden><label><span>Report start</span><input id="adsStart" type="date"></label><label><span>Report end</span><input id="adsEnd" type="date"></label></div>
+            <div id="adsCompareCustom" class="ads-date-pair" hidden><label><span>Comparison start</span><input id="adsCompareStart" type="date"></label><label><span>Comparison end</span><input id="adsCompareEnd" type="date"></label></div>
+          </div>
+          <p id="adsDateHint" class="ads-date-hint">Dates use the account timezone</p>
+          <details id="adsFilters" class="ads-filters">
+            <summary>Filters <span id="adsFilterCount">Optional</span></summary>
+            <div class="ads-filter-grid">
+              <label data-ads-filter="campaign"><span>Campaigns · optional, multiple</span><select id="adsCampaign" multiple size="4"></select></label>
+              <label data-ads-filter="adGroup"><span>Ad groups · optional, multiple</span><select id="adsAdGroup" multiple size="4"></select></label>
+              <label data-ads-filter="campaignName"><span>Campaign name contains</span><input id="adsCampaignName" type="search" maxlength="200" placeholder="Any campaign name"></label>
+              <label data-ads-filter="status"><span>Campaign status</span><select id="adsCampaignStatus"><option value="">All statuses</option><option value="ENABLED">Enabled</option><option value="PAUSED">Paused</option><option value="REMOVED">Removed</option></select></label>
+              <label data-ads-filter="channel"><span>Campaign type</span><select id="adsChannel"><option value="">All supported types</option><option value="SEARCH">Search</option><option value="DISPLAY">Display</option><option value="SHOPPING">Shopping</option><option value="VIDEO">Video</option><option value="PERFORMANCE_MAX">Performance Max</option><option value="DEMAND_GEN">Demand Gen</option><option value="MULTI_CHANNEL">App</option><option value="SMART">Smart</option><option value="LOCAL">Local</option></select></label>
+              <label data-ads-filter="adGroupStatus"><span>Ad group status</span><select id="adsAdGroupStatus"><option value="">All statuses</option><option value="ENABLED">Enabled</option><option value="PAUSED">Paused</option><option value="REMOVED">Removed</option></select></label>
+              <label data-ads-filter="device"><span>Device</span><select id="adsDevice"><option value="">All devices</option><option value="MOBILE">Mobile</option><option value="DESKTOP">Desktop</option><option value="TABLET">Tablet</option><option value="CONNECTED_TV">Connected TV</option><option value="OTHER">Other</option></select></label>
+              <label data-ads-filter="network"><span>Network</span><select id="adsNetwork"><option value="">All networks</option><option value="SEARCH">Google Search</option><option value="SEARCH_PARTNERS">Search partners</option><option value="CONTENT">Display</option><option value="YOUTUBE_SEARCH">YouTube Search</option><option value="YOUTUBE_WATCH">YouTube Watch</option><option value="MIXED">Mixed</option><option value="CROSS_NETWORK">Cross-network</option><option value="GOOGLE_TV">Google TV</option></select></label>
+              <label data-ads-filter="matchType"><span>Keyword match type</span><select id="adsMatchType"><option value="">All match types</option><option value="EXACT">Exact</option><option value="PHRASE">Phrase</option><option value="BROAD">Broad</option></select></label>
+              <label data-ads-filter="keywordText"><span>Keyword contains</span><input id="adsKeywordText" type="search" maxlength="200" placeholder="Any keyword"></label>
+              <label data-ads-filter="termText"><span>Search term contains</span><input id="adsTermText" type="search" maxlength="200" placeholder="Any search term"></label>
+              <label data-ads-filter="termExclude"><span>Search term excludes</span><input id="adsTermExclude" type="search" maxlength="200" placeholder="Exclude a word or phrase"></label>
+              <label data-ads-filter="country"><span>Country · physical presence</span><select id="adsCountry"><option value="">All countries</option></select></label>
+              <label data-ads-filter="conversionAction"><span>Conversion actions · optional, multiple</span><select id="adsConversionAction" multiple size="4"></select></label>
+              <label data-ads-filter="productId"><span>Product ID contains</span><input id="adsProductId" maxlength="200" placeholder="Any product ID"></label>
+              <label data-ads-filter="brand"><span>Brand contains</span><input id="adsBrand" maxlength="200" placeholder="Any brand"></label>
+              <label data-ads-filter="productType"><span>Product type contains</span><input id="adsProductType" maxlength="200" placeholder="Any product type"></label>
+              <label data-ads-filter="productLabel"><span>Custom label 0 contains</span><input id="adsProductLabel" maxlength="200" placeholder="Any custom label"></label>
+            </div>
+            <div class="ads-condition-head"><span>Metric conditions · all must match</span><button id="adsAddThreshold" class="btn-top" type="button">Add condition</button></div>
+            <div id="adsThresholds"></div>
+            <div class="ads-filter-footer"><p class="ads-filter-help">Ctrl / Cmd selects multiple campaigns or ad groups. Monetary conditions use the account currency. CTR and conversion rate use percentages (10 = 10%).</p><button id="adsResetFilters" class="btn-top" type="button">Reset filters</button></div>
+          </details>
+          <p id="adsReportNote" class="ads-report-note"></p>
+          <div id="adsStatus" class="subtle-note" role="status" aria-live="polite">Connect Google, then load accessible accounts.</div>
+          <div id="adsResult" class="result panel-result" aria-busy="false"></div>
+        </section>
+
+        <!-- Merchant Center -->
+        <section id="panelMerchant" class="section panel-shell hidden">
+          <div class="panel-top">
+            <div><span class="eyebrow">Commerce</span><h3>Merchant Center</h3><p>Products and performance.</p></div>
+            <div class="context-actions">
+              <button id="merchantRun" class="btn-top btn-run" type="button">Run</button>
+            </div>
+          </div>
+          <div class="blend-controls marketing-controls marketing-controls--merchant">
+            <div class="field-shell marketing-account"><div class="marketing-field-head"><span>Merchant account</span><button id="merchantRefreshAccounts" class="btn-top btn-icon" type="button" title="Reload accounts" aria-label="Reload Merchant Center accounts"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 8a8 8 0 1 0 1 6"></path><path d="M20 4v4h-4"></path></svg></button></div><select id="merchantAccount"><option value="">Load accessible accounts</option></select></div>
+            <label class="field-shell"><span>Report</span><select id="merchantPreset"><option value="product_performance">Product performance</option><option value="product_status">Product status</option><option value="price_competitiveness">Price competitiveness</option><option value="price_insights">Price insights</option><option value="best_sellers">Best sellers</option><option value="competitive_visibility">Competitive visibility</option></select></label>
+            <label class="field-shell" id="merchantMethodField"><span>Listing type</span><select id="merchantMethod"><option value="">All listings</option><option value="ORGANIC">Free listings</option><option value="ADS">Shopping ads</option></select></label>
+            <div class="field-shell date-range-slot" id="merchantRangeField"><span>Date range</span><select id="merchantRange"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="custom">Custom…</option></select><div class="date-range-field date-range-replacement hidden" id="merchantCustom" data-date-range data-start-id="merchantStart" data-end-id="merchantEnd" data-max-offset="1" data-range-select-id="merchantRange"><input id="merchantStart" type="hidden" /><input id="merchantEnd" type="hidden" /><div class="date-range-control-row"><button type="button" class="date-range-trigger" data-date-range-trigger aria-expanded="false"><span class="date-range-trigger__icon" aria-hidden="true">&#128197;</span><span class="date-range-trigger__value" data-date-range-value>Select date range</span><span class="date-range-trigger__chevron" aria-hidden="true">&#8964;</span></button><button type="button" class="date-range-presets" data-date-range-presets title="Back to preset ranges" aria-label="Back to preset ranges">&#8630;</button></div><div class="date-range-popover" data-date-range-popover hidden></div></div></div>
+          </div>
+          <div class="blend-controls marketing-controls marketing-context hidden" id="merchantContextFields">
+            <label class="field-shell hidden" id="merchantCountryField"><span>Report country</span><input id="merchantCountry" maxlength="2" value="US" placeholder="US" /></label>
+            <label class="field-shell hidden" id="merchantCategoryField"><span>Product category ID</span><input id="merchantCategory" inputmode="numeric" value="166" placeholder="166" /></label>
+          </div>
+          <div id="merchantStatus" class="subtle-note">Uses the connected Google account and Merchant API.</div>
+          <div id="merchantResult" class="result panel-result"></div>
+        </section>
+
         <!-- On-Page -->
         <div id="panelOnPage" class="section panel-shell hidden">
           <div class="panel-top">
@@ -8904,6 +9056,15 @@ html[data-mode="panel"] .cell.date-range-slot .switch-inline.range-compare .swit
                 <button id="settingsRefreshCallrail" class="btn-top">Refresh CallRail</button>
                 <button id="crDisconnect" class="btn-top" title="Remove saved key">Disconnect</button>
               </div>
+            </div>
+            <div id="settingsGoogleAdsCard" class="card settings-card">
+              <div class="setting-stack">
+                <div class="setting-heading"><img class="setting-icon" src="icons/Google%20G.svg" alt="" aria-hidden="true" /><span class="setting-label">Google Ads API</span></div>
+                <input id="adsLoginCustomerId" inputmode="numeric" autocomplete="off" placeholder="Manager customer ID (optional)" />
+                <p class="subtle-note">API access follows the Google Cloud project that owns this extension's OAuth client. Enter a manager customer ID without hyphens only when accessing client accounts through an MCC.</p>
+                <div id="adsApiStatus" class="panel-callrail-status">No developer token is required.</div>
+              </div>
+              <div class="inline-actions"><button id="adsSaveConfig" class="btn-top">Save manager ID</button><button id="adsDisconnect" class="btn-top">Clear manager ID</button></div>
             </div>
             <div id="settingsBlendCard" class="card settings-card">
               <div class="setting-stack">

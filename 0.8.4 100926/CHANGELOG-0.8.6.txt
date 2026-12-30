@@ -1,0 +1,48 @@
+MARKETER COMPANION v0.8.6 — 31 Dec 2026
+=======================================
+
+CallRail
+--------
+
+- Call recordings play inside the CallRail tab: pause, seek, back 15 seconds and
+  speed up to 2x. Playback continues after the popup closes, and the popup and
+  side panel control the same recording. A mark on the toolbar icon shows that
+  one is playing. Audio is streamed on request and never saved.
+- Daily call figures use CallRail's daily endpoint. They were requested in a way
+  the API rejects, which left the calls line out of the Blended report.
+- "List these calls" filters by marketing source, and the call list follows the
+  call length and caller type filters.
+- CallRail's own reason is shown when it rejects a request.
+
+Reports and controls
+--------------------
+
+- Every reporting tab has one compact control bar and shares one report layout:
+  a plain-language summary, clickable figures, charts and searchable breakdowns.
+- Run changes to Update when the settings no longer match the report on screen.
+- A failed or stopped update keeps the previous report on screen.
+
+Settings
+--------
+
+- Rebuilt as one list of connections with a clear status for each. The CallRail
+  key field shows only when it is needed, and connection errors are visible.
+
+Navigation
+----------
+
+- The popup reopens on the tab that was open last in this browser session.
+- The menu opens over the report, so neither the icons nor the report move.
+
+Reliability
+-----------
+
+- Requests to Google and CallRail, and page scans, have time limits.
+- Business Profile replies, posts and edits work with the Chrome account.
+- Switching client or Google account clears the previous one's reports.
+
+Permissions
+-----------
+
+- Added `offscreen`, used only to keep a call recording playing after the popup
+  is closed.

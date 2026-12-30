@@ -10,7 +10,22 @@
 export const CALLRAIL_PAGE_GUARD = 25;
 export const CALLRAIL_PAGE_SIZE = 250;
 
-const CALL_FIELDS = 'id,customer_name,customer_phone_number,customer_city,customer_state,source,source_name,campaign,keywords,landing_page_url,referring_url,duration,formatted_duration,answered,first_call,lead_status,recording,recording_player,tracking_phone_number,start_time,device_type,note,tags';
+const CALL_FIELDS = 'id,customer_name,customer_phone_number,customer_city,customer_state,source,source_name,campaign,keywords,landing_page_url,referring_url,duration,formatted_duration,answered,first_call,lead_status,recording,recording_player,recording_duration,tracking_phone_number,start_time,device_type,note,tags';
+const SUMMARY_FIELDS = 'total_calls,missed_calls,answered_calls,first_time_callers,average_duration,formatted_average_duration';
+// CallRail returns at most 200 points per time-series request.
+export const CALLRAIL_SERIES_DAYS = 180;
+
+// Splits an inclusive YYYY-MM-DD range into consecutive runs of `size` days.
+export function splitDays(start, end, size = CALLRAIL_SERIES_DAYS){
+  const day = 86400000;
+  const last = Date.parse(`${end}T00:00:00Z`);
+  const iso = time => new Date(time).toISOString().slice(0, 10);
+  const parts = [];
+  for (let from = Date.parse(`${start}T00:00:00Z`); from <= last; from += size * day){
+    parts.push([iso(from), iso(Math.min(last, from + (size - 1) * day))]);
+  }
+  return parts.length ? parts : [[start, end]];
+}
 const CALL_DETAIL_FIELDS = `${CALL_FIELDS},transcription,call_summary,call_highlights`;
 
 export function createCallrailApi({ request }) {
@@ -40,7 +55,7 @@ export function createCallrailApi({ request }) {
     return { companies: await pagedList(`/a/${accountId}/companies.json`, 'companies') };
   }
 
-  async function listCalls({ accountId, companyId, start_date, end_date, source, device, lead_status, answered, limit=100 }){
+  async function listCalls({ accountId, companyId, start_date, end_date, source, device, lead_status, answered, first_time_callers, min_duration, max_duration, limit=100 }){
     const params = {
       start_date,
       end_date,
@@ -51,16 +66,25 @@ export function createCallrailApi({ request }) {
       per_page: Math.min(CALLRAIL_PAGE_SIZE, Math.max(1, Number(limit) || 100)),
       page: 1
     };
-    if (source) params.source_name = source;
+    // `source` can only be searched, not filtered, and a search also looks at
+    // names and notes. The exact matches are picked out of the reply below.
+    if (source) params.search = source;
     if (device && device !== 'all') params.device = device;
     if (lead_status) params.lead_status = lead_status;
-    if (answered === 'true' || answered === 'false') params.answered = answered;
+    if (answered === 'true' || answered === 'false') params.answer_status = answered === 'true' ? 'answered' : 'missed';
+    if (String(first_time_callers) === 'true') params.call_type = 'first_call';
+    params.min_duration = min_duration;
+    params.max_duration = max_duration;
 
     const data = await request(`/a/${accountId}/calls.json`, params);
-    return {
-      calls: data?.calls || [],
-      total: Number(data?.total_records ?? (data?.calls || []).length)
-    };
+    const found = data?.calls || [];
+    const same = value => String(value || '').trim().toLowerCase() === String(source).trim().toLowerCase();
+    let calls = source ? found.filter(call => same(call.source) || same(call.source_name)) : found;
+    // There is no "returning callers" filter for individual calls.
+    if (String(first_time_callers) === 'false') calls = calls.filter(call => !call.first_call);
+    const total = Number(data?.total_records ?? found.length);
+    // Once every match has been read, the count is simply what was kept.
+    return { calls, total: total > found.length ? total : calls.length };
   }
 
   async function callDetail({ accountId, callId }){
@@ -94,10 +118,31 @@ export function createCallrailApi({ request }) {
     };
   }
 
+  // The address of the audio, fresh each time: on HIPAA accounts it expires.
+  async function callRecording({ accountId, callId }){
+    if (!accountId || !callId) throw new Error('CallRail: a call id is required.');
+    const data = await request(`/a/${accountId}/calls/${encodeURIComponent(callId)}/recording.json`);
+    const url = String(data?.url || '').replace(/^http:/i, 'https:');
+    if (!/^https:\/\//i.test(url)) throw new Error('CallRail: There is no recording for this call.');
+    return { url };
+  }
+
+  // The summary endpoint cannot group by date and answers 400. Daily figures
+  // have an endpoint of their own, returned here in the same shape.
+  async function callsByDate(params){
+    const { group_by: _omit, ...rest } = params;
+    const parts = await Promise.all(splitDays(params.start_date, params.end_date).map(([start_date, end_date]) =>
+      request(`/a/${params.accountId}/calls/timeseries.json`, { ...rest, accountId: undefined, start_date, end_date, interval: 'day' })));
+    return {
+      grouped_results: parts.flatMap(part => part?.data || []).map(row => ({ ...row, key: String(row.date || '').slice(0, 10) })),
+      total_results: parts.length === 1 ? parts[0]?.total_results || null : null
+    };
+  }
+
   async function callSummary({ accountId, companyId, start_date, end_date, group_by, device, lead_status, first_time_callers, min_duration, max_duration, companyName, groupByLabel, include_voicemails=false }){
     const baseParams = {
       group_by,
-      fields: 'total_calls,missed_calls,answered_calls,first_time_callers,average_duration,formatted_average_duration',
+      fields: SUMMARY_FIELDS,
       start_date,
       end_date,
       company_id: companyId,
@@ -109,10 +154,13 @@ export function createCallrailApi({ request }) {
       answer_status: 'all'
     };
 
-    const base = await request(`/a/${accountId}/calls/summary.json`, baseParams);
+    const byDate = group_by === 'date';
+    const base = byDate
+      ? await callsByDate({ ...baseParams, accountId })
+      : await request(`/a/${accountId}/calls/summary.json`, baseParams);
 
     const vmMap = new Map();
-    if (include_voicemails === true){
+    if (include_voicemails === true && !byDate){
       const vm = await request(`/a/${accountId}/calls/summary.json`, {
         ...baseParams,
         fields: 'total_calls',
@@ -136,7 +184,7 @@ export function createCallrailApi({ request }) {
         average_duration: r.average_duration,
         formatted_average_duration: r.formatted_average_duration
       };
-    }).sort((a,b) => (b.total_calls||0) - (a.total_calls||0));
+    }).sort((a,b) => byDate ? a.key.localeCompare(b.key) : (b.total_calls||0) - (a.total_calls||0));
 
     return {
       meta: {
@@ -153,5 +201,5 @@ export function createCallrailApi({ request }) {
     };
   }
 
-  return { pagedList, listAccounts, listCompanies, listCalls, callDetail, callSummary };
+  return { pagedList, listAccounts, listCompanies, listCalls, callDetail, callRecording, callSummary };
 }

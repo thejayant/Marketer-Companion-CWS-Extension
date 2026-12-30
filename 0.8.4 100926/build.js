@@ -31,6 +31,12 @@ const SHIP = [
   'gbp-ui.js',
   'gbp-reporting.css',
   'report-results.css',
+  'report-kit.js',
+  'call-player.js',
+  'call-audio.js',
+  'offscreen.html',
+  'offscreen.js',
+  'workspace.css',
   'popup.html',
   'popup.js',
   'panel.html',
@@ -87,14 +93,14 @@ if ('key' in manifest) {
 }
 
 // No remote code — the single most common review rejection.
-const CODE = ['background.js', 'popup.js', 'config.js', 'net.js', 'gsc-api.js', 'ga-api.js', 'callrail-api.js', 'ads-reporting.js', 'ads-api.js', 'ads-ui.js', 'gbp-api.js', 'gbp-reporting.js', 'gbp-ui.js'];
+const CODE = ['background.js', 'popup.js', 'config.js', 'net.js', 'gsc-api.js', 'ga-api.js', 'callrail-api.js', 'ads-reporting.js', 'ads-api.js', 'ads-ui.js', 'report-kit.js', 'call-player.js', 'call-audio.js', 'offscreen.js', 'gbp-api.js', 'gbp-reporting.js', 'gbp-ui.js'];
 CODE.forEach(file => {
   const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
   check(!/\beval\s*\(/.test(src), `${file} calls eval()`);
   check(!/new\s+Function\s*\(/.test(src), `${file} uses new Function()`);
   check(!/\bdebugger\b/.test(src), `${file} contains a debugger statement`);
 });
-['popup.html', 'panel.html', 'privacy.html'].forEach(file => {
+['popup.html', 'panel.html', 'privacy.html', 'offscreen.html'].forEach(file => {
   const src = fs.readFileSync(path.join(ROOT, file), 'utf8');
   check(!/<script(?![^>]*\ssrc=)[^>]*>/.test(src), `${file} has an inline <script> (blocked by CSP)`);
   check(!/<script[^>]+src=["']https?:/i.test(src), `${file} loads a remote script`);

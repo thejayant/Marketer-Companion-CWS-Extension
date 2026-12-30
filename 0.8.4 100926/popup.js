@@ -1,6 +1,9 @@
 // popup.js — stable init + visual render; now mirrors signed-in email in sidebar credits.
 import { createAdsUI } from './ads-ui.js';
 import { createGbpUI } from './gbp-ui.js';
+import { createReportKit, dateSpan, shortDate } from './report-kit.js';
+import { createCallPlayer, playerIcon } from './call-player.js';
+import { csvCell } from './ads-reporting.js';
 
 const $ = id => document.getElementById(id);
 const qsa = sel => Array.from(document.querySelectorAll(sel));
@@ -376,7 +379,14 @@ function mountDateRanges(){
       const iso = event.target.closest('[data-range-day]:not(:disabled)')?.dataset.rangeDay;
       if (!iso || iso === state.hover) return;
       state.hover = iso;
-      dateRangeRender(state);
+      // Restyled in place: redrawing would replace the day being pressed, and
+      // the browser drops a click whose button vanished halfway through.
+      const [low, high] = [state.draftStart, iso].sort();
+      popover.querySelectorAll('[data-range-day]').forEach(day => {
+        const date = day.dataset.rangeDay;
+        day.classList.toggle('is-in-range', date >= low && date <= high);
+        day.classList.toggle('is-end', date === iso);
+      });
     });
     popover.addEventListener('keydown', event => {
       if (event.key === 'Escape'){
@@ -422,6 +432,7 @@ function setSidebarCollapsed(collapsed, persist=true){
   const shell = document.querySelector('.shell');
   if(!shell) return;
   shell.classList.toggle('sidebar-collapsed', !!collapsed);
+  $('collapseSidebar')?.setAttribute('aria-expanded', String(!collapsed));
   if(persist && chrome?.storage?.local){ chrome.storage.local.set({[SIDEBAR_STATE_KEY]: !!collapsed}); }
 }
 async function initSidebarUX(){
@@ -438,6 +449,11 @@ async function initSidebarUX(){
     setSidebarCollapsed(!shell?.classList.contains('sidebar-collapsed'), shouldPersistSidebarState());
   });
   on('sidebarFab','click', ()=>setSidebarCollapsed(false, shouldPersistSidebarState()));
+  // In the popup the open menu lies over the report; a click beside it closes it.
+  document.addEventListener('click', event => {
+    if (!isCompactPopup() || event.target.closest?.('.sidebar')) return;
+    if (!document.querySelector('.shell.sidebar-collapsed')) setSidebarCollapsed(true, false);
+  });
 
   // In the side panel the navigation is a horizontal bar that is wider than the
   // panel, so the last entries sit off-screen. The bar already scrolls
@@ -562,341 +578,6 @@ function formatMetricValue(value, type='number', digits=0){
   }
   return num.toLocaleString();
 }
-function metricDelta(curr, prev, { inverse=false, digits=1 } = {}){
-  const currentValue = Number(curr);
-  const prevValue = Number(prev);
-  if (!Number.isFinite(currentValue) || !Number.isFinite(prevValue) || prevValue === 0) {
-    return { text:'—', cls:'' };
-  }
-  const delta = ((currentValue - prevValue) / prevValue) * 100;
-  const isPositive = delta >= 0;
-  const cls = delta === 0 ? '' : ((inverse ? !isPositive : isPositive) ? 'up' : 'down');
-  return {
-    text: `${delta > 0 ? '+' : ''}${delta.toFixed(digits)}%`,
-    cls
-  };
-}
-function toFiniteSeries(values){
-  return (values || []).map(value => Number(value || 0)).filter(value => Number.isFinite(value));
-}
-function buildTrendSVG(values, { width=220, height=44, padding=2, compareValues=null } = {}){
-  const nums = toFiniteSeries(values);
-  if (!nums.length) return '';
-  const compare = toFiniteSeries(compareValues);
-  const pool = compare.length ? nums.concat(compare) : nums;
-  const min = Math.min(...pool);
-  const max = Math.max(...pool);
-  const sy = value => max === min
-    ? height / 2
-    : padding + (height - padding * 2) * (1 - (value - min) / (max - min));
-  const pathFor = series => {
-    if (!series.length) return '';
-    const step = index => padding + (index * (width - padding * 2) / Math.max(1, series.length - 1));
-    let d = '';
-    series.forEach((value, index) => {
-      d += `${index ? ' L' : 'M'}${step(index).toFixed(1)} ${sy(value).toFixed(1)}`;
-    });
-    return d;
-  };
-  const linePath = pathFor(nums);
-  const sx = index => padding + (index * (width - padding * 2) / Math.max(1, nums.length - 1));
-  const lastX = sx(nums.length - 1).toFixed(1);
-  const areaPath = `${linePath} L${lastX} ${(height - padding).toFixed(1)} L${sx(0).toFixed(1)} ${(height - padding).toFixed(1)} Z`;
-  const comparePath = compare.length > 1 ? pathFor(compare) : '';
-  return `
-    <svg class="insight-spark" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">
-      <path d="${areaPath}" fill="rgba(57,224,122,.08)"></path>
-      ${comparePath ? `<path d="${comparePath}" fill="none" stroke="rgba(163,182,171,.5)" stroke-width="1.6" stroke-dasharray="4 4" stroke-linecap="round" stroke-linejoin="round"></path>` : ''}
-      <path d="${linePath}" fill="none" stroke="rgba(57,224,122,.95)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path>
-    </svg>
-  `;
-}
-function formatPointDelta(curr, prev, { inverse=false, digits=1 } = {}){
-  const currentValue = Number(curr);
-  const prevValue = Number(prev);
-  if (!Number.isFinite(currentValue) || !Number.isFinite(prevValue)) return { text:'—', cls:'' };
-  const delta = (currentValue - prevValue) * 100;
-  if (Math.abs(delta) < 0.05) return { text:'0.0pt', cls:'' };
-  const isPositive = delta > 0;
-  return {
-    text: `${isPositive ? '+' : ''}${delta.toFixed(digits)}pt`,
-    cls: (inverse ? !isPositive : isPositive) ? 'up' : 'down'
-  };
-}
-function formatAbsDelta(curr, prev, { inverse=false, digits=1 } = {}){
-  const currentValue = Number(curr);
-  const prevValue = Number(prev);
-  if (!Number.isFinite(currentValue) || !Number.isFinite(prevValue)) return { text:'—', cls:'' };
-  const delta = currentValue - prevValue;
-  if (Math.abs(delta) < 0.05) return { text:'0.0', cls:'' };
-  const isPositive = delta > 0;
-  return {
-    text: `${isPositive ? '+' : ''}${delta.toFixed(digits)}`,
-    cls: (inverse ? !isPositive : isPositive) ? 'up' : 'down'
-  };
-}
-function buildInsightVerdict(verdict){
-  if (!verdict || !verdict.text) return '';
-  const tone = ['good', 'bad', 'warn'].includes(verdict.tone) ? verdict.tone : 'neutral';
-  return `
-    <div class="insight-verdict is-${tone}">
-      <span class="insight-verdict__dot" aria-hidden="true"></span>
-      <span>${verdict.html || escapeHtml(verdict.text)}</span>
-    </div>
-  `;
-}
-function buildInsightMoversSection(section){
-  if (!section || !Array.isArray(section.rows) || !section.rows.length) return '';
-  return `
-    <section class="insight-block">
-      <h4>${escapeHtml(section.title)}</h4>
-      <div class="insight-movers">
-        ${section.rows.map(row => `
-          <div class="insight-mover">
-            <span class="insight-mover__label" title="${escapeHtml(row.label || '—')}">${escapeHtml(row.label || '—')}</span>
-            <span class="insight-mover__right">
-              ${row.meta ? `<span class="insight-mover__meta">${escapeHtml(row.meta)}</span>` : ''}
-              <span class="insight-mover__delta ${escapeHtml(row.cls || '')}">${escapeHtml(row.delta || '—')}</span>
-            </span>
-          </div>
-        `).join('')}
-      </div>
-    </section>
-  `;
-}
-function buildInsightBandsSection(section){
-  if (!section || !Array.isArray(section.bands) || !section.bands.length) return '';
-  const max = Math.max(1, ...section.bands.map(band => Number(band.value || 0)));
-  return `
-    <section class="insight-block">
-      <h4>${escapeHtml(section.title)}</h4>
-      <div class="insight-bands">
-        ${section.bands.map(band => {
-          const value = Number(band.value || 0);
-          const pct = Math.max(6, Math.round((value / max) * 100));
-          return `
-            <div class="insight-band tone-${escapeHtml(band.tone || 'mid')}">
-              <span class="insight-band__bar" style="height:${pct * 0.6}px"></span>
-              <span class="insight-band__label"><b>${escapeHtml(formatMetricValue(value))}</b>${escapeHtml(band.label)}</span>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    </section>
-  `;
-}
-function buildInsightCompositionSection(section){
-  if (!section || !Array.isArray(section.parts) || !section.parts.length) return '';
-  const total = section.parts.reduce((sum, part) => sum + Number(part.value || 0), 0);
-  if (!total) return '';
-  return `
-    <section class="insight-block">
-      <h4>${escapeHtml(section.title)}</h4>
-      <div class="insight-composition">
-        <div class="insight-composition__bar">
-          ${section.parts.map(part => {
-            const pct = (Number(part.value || 0) / total) * 100;
-            return `<span class="insight-composition__seg tone-${escapeHtml(part.tone || 'ok')}" style="width:${pct.toFixed(2)}%"></span>`;
-          }).join('')}
-        </div>
-        <div class="insight-composition__key">
-          ${section.parts.map(part => {
-            const pct = (Number(part.value || 0) / total) * 100;
-            return `<span><i class="tone-${escapeHtml(part.tone || 'ok')}"></i>${escapeHtml(part.label)} ${escapeHtml(formatMetricValue(part.value))} · ${pct.toFixed(1)}%</span>`;
-          }).join('')}
-        </div>
-      </div>
-    </section>
-  `;
-}
-function buildInsightCompareSection(section){
-  if (!section || !Array.isArray(section.items) || !section.items.length) return '';
-  const max = Math.max(1, ...section.items.flatMap(item => [Number(item.value || 0), Number(item.prevValue || 0)]));
-  const hasPrev = section.items.some(item => Number.isFinite(Number(item.prevValue)) && Number(item.prevValue) > 0);
-  return `
-    <section class="insight-block">
-      <h4>${escapeHtml(section.title)}</h4>
-      ${hasPrev ? `
-        <div class="insight-spark-legend">
-          <span><i style="background:linear-gradient(90deg,#39e07a,#28c965)"></i>This period</span>
-          <span><i style="background:rgba(163,182,171,.32)"></i>Previous</span>
-        </div>
-      ` : ''}
-      <div class="insight-compare">
-        ${section.items.map(item => {
-          const value = Number(item.value || 0);
-          const prevValue = Number(item.prevValue || 0);
-          const currWidth = Math.max(2, Math.round((value / max) * 100));
-          const prevWidth = Math.max(0, Math.round((prevValue / max) * 100));
-          const delta = item.delta || { text:'', cls:'' };
-          return `
-            <div class="insight-compare__row">
-              <div class="insight-compare__head">
-                <span class="insight-compare__name" title="${escapeHtml(item.label || '—')}">${escapeHtml(item.label || '—')}</span>
-                <span class="insight-compare__val">${escapeHtml(item.displayValue || formatMetricValue(value))}${delta.text ? `<small class="${escapeHtml(delta.cls || '')}">${escapeHtml(delta.text)}</small>` : ''}</span>
-              </div>
-              <div class="insight-compare__track">
-                ${hasPrev ? `<span class="insight-compare__prev" style="width:${prevWidth}%"></span>` : ''}
-                <span class="insight-compare__curr ${escapeHtml(delta.cls === 'down' ? 'down' : '')}" style="width:${currWidth}%"></span>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    </section>
-  `;
-}
-function buildInsightDetailsSection(section){
-  if (!section) return '';
-  const inner = section.table ? buildInsightTableSection(Object.assign({ title:'' }, section.table)) : '';
-  if (!inner) return '';
-  const body = inner.replace(/<h4>[\s\S]*?<\/h4>/, '');
-  return `
-    <details class="insight-details">
-      <summary>
-        <span>${escapeHtml(section.label || 'View full detail')}</span>
-        ${section.hint ? `<span class="insight-details__hint">${escapeHtml(section.hint)}</span>` : ''}
-      </summary>
-      <div class="insight-details__body">${body}</div>
-    </details>
-  `;
-}
-function buildInsightSections(sections){
-  return (sections || []).filter(Boolean).map(section => {
-    switch (section.type){
-      case 'movers': return buildInsightMoversSection(section);
-      case 'bands': return buildInsightBandsSection(section);
-      case 'composition': return buildInsightCompositionSection(section);
-      case 'compare': return buildInsightCompareSection(section);
-      case 'details': return buildInsightDetailsSection(section);
-      case 'table': return buildInsightTableSection(section);
-      case 'bars': return buildInsightBarSection(section);
-      default: return '';
-    }
-  }).join('');
-}
-function buildInsightTableSection(section){
-  if (!section || !Array.isArray(section.columns) || !section.columns.length || !Array.isArray(section.rows) || !section.rows.length) {
-    return '';
-  }
-  const head = section.columns.map(column => `<th class="${column.numeric ? 'num' : ''}">${escapeHtml(column.label)}</th>`).join('');
-  const body = section.rows.map(row => `
-    <tr>
-      ${section.columns.map((column, index) => {
-        const value = row[index] == null || row[index] === '' ? '—' : row[index];
-        return `<td class="${column.numeric ? 'num' : ''}">${escapeHtml(value)}</td>`;
-      }).join('')}
-    </tr>
-  `).join('');
-  return `
-    <section class="insight-block">
-      <h4>${escapeHtml(section.title)}</h4>
-      <div class="insight-table-shell">
-        <table class="insight-table">
-          <thead><tr>${head}</tr></thead>
-          <tbody>${body}</tbody>
-        </table>
-      </div>
-    </section>
-  `;
-}
-function buildInsightBarSection(section){
-  if (!section || !Array.isArray(section.items) || !section.items.length) return '';
-  const max = Math.max(1, ...section.items.map(item => Number(item?.value || 0)));
-  return `
-    <section class="insight-block">
-      <h4>${escapeHtml(section.title)}</h4>
-      <div class="insight-bars">
-        ${section.items.map(item => {
-          const value = Number(item?.value || 0);
-          const width = Math.max(2, Math.round((value / max) * 100));
-          return `
-            <div class="insight-bar-row">
-              <span class="insight-bar-label">${escapeHtml(item.label || '—')}</span>
-              <div class="insight-bar-track">
-                <span class="insight-bar-fill" style="width:${width}%"></span>
-              </div>
-              <strong class="insight-bar-value">${escapeHtml(item.displayValue || formatMetricValue(value))}</strong>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    </section>
-  `;
-}
-function buildInsightTrend(trend){
-  if (!trend) return '';
-  const values = toFiniteSeries(trend.values);
-  if (values.length < 2) return '';
-  // Guard: a line implies a continuous axis. Categorical data must never be drawn
-  // as a trend, so callers have to opt in explicitly with isTimeSeries.
-  if (trend.isTimeSeries !== true) return '';
-  const legend = trend.compareValues && toFiniteSeries(trend.compareValues).length > 1
-    ? `<div class="insight-spark-legend">
-         <span><i style="background:#39e07a"></i>This period</span>
-         <span><i style="background:rgba(163,182,171,.5)"></i>Previous period</span>
-       </div>`
-    : '';
-  return `
-    <div class="insight-spark-wrap${trend.wide === false ? '' : ' is-wide'}">
-      ${buildTrendSVG(values, {
-        width: 600,
-        height: trend.wide === false ? 44 : 88,
-        compareValues: trend.compareValues || null
-      })}
-      ${trend.label ? `<span class="insight-spark-label">${escapeHtml(trend.label)}</span>` : ''}
-      ${legend}
-    </div>
-  `;
-}
-function buildInsightStage({ eyebrow='', title='', rangeLabel='', subtitle='', badges=[], kpis=[], verdict=null, trend=null, sections=[], sparklineValues=[], sparklineLabel='', tableSections=[], barSections=[] }){
-  const titleMarkup = rangeLabel
-    ? `${escapeHtml(title)} <span class="insight-range">(${escapeHtml(rangeLabel)})</span>`
-    : escapeHtml(title);
-  return `
-    <div class="result-stage insight-stage">
-      <div class="result-stage__head">
-        <div>
-          ${eyebrow ? `<span class="eyebrow">${escapeHtml(eyebrow)}</span>` : ''}
-          <h3 class="insight-title">${titleMarkup}</h3>
-          ${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ''}
-        </div>
-        ${badges.length ? `
-          <div class="meta-line insight-meta">
-            ${badges.map(text => badge(escapeHtml(text))).join('')}
-          </div>
-        ` : ''}
-      </div>
-      ${buildInsightVerdict(verdict)}
-      ${kpis.length ? `
-        <div class="insight-kpi-grid"${kpis.length === 3 ? ' style="grid-template-columns:repeat(3, minmax(0, 1fr))"' : ''}>
-          ${kpis.map(item => {
-            const delta = item.delta || { text:'—', cls:'' };
-            return `
-              <article class="insight-kpi">
-                <span class="insight-kpi__label">${escapeHtml(item.label)}</span>
-                <div class="insight-kpi__value">
-                  <strong>${escapeHtml(item.value)}</strong>
-                  <span class="insight-kpi__delta ${escapeHtml(delta.cls || '')}">${escapeHtml(delta.text || '—')}</span>
-                </div>
-              </article>
-            `;
-          }).join('')}
-        </div>
-      ` : ''}
-      ${buildInsightTrend(trend)}
-      ${buildInsightSections(sections)}
-      ${sparklineValues.length && !trend ? `
-        <div class="insight-spark-wrap">
-          ${buildTrendSVG(sparklineValues)}
-          ${sparklineLabel ? `<span class="insight-spark-label">${escapeHtml(sparklineLabel)}</span>` : ''}
-        </div>
-      ` : ''}
-      ${tableSections.map(buildInsightTableSection).join('')}
-      ${barSections.map(buildInsightBarSection).join('')}
-    </div>
-  `;
-}
 const MAIN_EMPTY_STATE = `
   <div class="empty-state">
     <span class="empty-state__icon">↗</span>
@@ -1005,6 +686,154 @@ function statusCardForError(error, { retryTarget='' } = {}){
 function renderApiError(targetId, error, retryTarget=''){
   renderHtml(targetId, statusCardForError(error, { retryTarget }));
 }
+/* ---------- report plumbing shared by every panel ---------- */
+// Bumped whenever the account or client changes. A load that started before the
+// bump belongs to someone else's data and must not reach the screen.
+let REPORT_EPOCH = 0;
+
+// Marks a panel's buttons as working without touching `disabled`, which
+// setEnabled() owns.
+function setReportBusy(ids, busy){
+  ids.forEach(id => {
+    const button = $(id);
+    if (!button) return;
+    if (busy) button.setAttribute('aria-busy', 'true');
+    else button.removeAttribute('aria-busy');
+  });
+}
+// One load at a time per panel. A second click on the same settings is ignored;
+// a changed setting is remembered and loaded as soon as the current one ends,
+// so what is on screen always matches the controls.
+function latestOnly(signature, work){
+  let running = null;
+  let next = null;
+  return async function run(options = {}){
+    const wanted = signature();
+    if (running !== null){
+      next = wanted === running ? null : options;
+      return;
+    }
+    running = wanted;
+    try{ await work(options); }
+    finally{ running = null; }
+    if (next){
+      const queued = next;
+      next = null;
+      await run(queued);
+    }
+  };
+}
+function controlSignature(ids, extra=''){
+  return JSON.stringify([ids.map(id => {
+    const el = $(id);
+    return el ? (el.type === 'checkbox' ? el.checked : el.value) : null;
+  }), extra]);
+}
+// Redraws a section without losing what the user is doing in it: the focused
+// control, the caret, and how far each table is scrolled sideways.
+function redraw(host, html){
+  const active = document.activeElement;
+  let selector = '';
+  let caret = null;
+  if (active && host.contains(active)){
+    const own = active.id ? `#${CSS.escape(active.id)}`
+      : Array.from(active.attributes).filter(a => a.name.startsWith('data-'))
+          .map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join('');
+    const section = active.closest('[data-blend-section]')?.getAttribute('data-blend-section');
+    if (own) selector = `${section && !active.id ? `[data-blend-section="${CSS.escape(section)}"] ` : ''}${own}`;
+    if (active.matches('input[type="search"],input[type="text"]')) caret = [active.selectionStart, active.selectionEnd];
+  }
+  const scrolled = Array.from(host.querySelectorAll('.blend-table-shell')).map(el => el.scrollLeft);
+  host.innerHTML = html;
+  host.querySelectorAll('.blend-table-shell').forEach((el, index) => { if (scrolled[index]) el.scrollLeft = scrolled[index]; });
+  if (!selector) return;
+  const again = host.querySelector(selector);
+  again?.focus({ preventScroll:true });
+  if (again && caret) again.setSelectionRange(caret[0], caret[1]);
+}
+// A report built from many requests can lose a few. Say so, instead of letting
+// a failed request read as "no data".
+function reportNotice(results, retryTarget){
+  const sent = results.filter(Boolean);
+  const failed = sent.filter(result => !result.ok);
+  if (!failed.length) return '';
+  const reasons = Array.from(new Set(failed.map(result => result.error).filter(Boolean))).slice(0, 2).join(' ');
+  return statusCard(`${failed.length} of ${sent.length} requests did not load, so some figures are missing. ${reasons}`,
+    { actionLabel:'Retry', actionType:'retry', actionTarget:retryTarget, forceTone:'warn' });
+}
+function withTimeout(promise, ms, message){
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })
+  ]).finally(() => clearTimeout(timer));
+}
+// Short confirmations. They used to be written into whichever report was open,
+// replacing it.
+let TOAST_TIMER = 0;
+function notify(message, { error=false } = {}){
+  let toast = $('appToast');
+  if (!toast){
+    toast = document.createElement('div');
+    toast.id = 'appToast';
+    toast.className = 'app-toast';
+    toast.setAttribute('role', 'status');
+    document.body.appendChild(toast);
+  }
+  toast.textContent = message;
+  toast.classList.toggle('is-error', error);
+  toast.classList.add('is-on');
+  clearTimeout(TOAST_TIMER);
+  TOAST_TIMER = setTimeout(() => toast.classList.remove('is-on'), error ? 8000 : 4000);
+}
+// Messages about the property list belong to the Search Console panels, and
+// only while those have no report of their own.
+function showSitesNotice(html){
+  ['perfResult', 'indexResult'].forEach(id => {
+    const el = $(id);
+    if (!el || (id === 'perfResult' && PERF.data)) return;
+    if (Array.from(el.children).every(child => child.classList.contains('status-card'))) el.innerHTML = html;
+  });
+}
+function clearGoogleReports(){
+  REPORT_EPOCH += 1;
+  GA.reportToken = (GA.reportToken || 0) + 1;
+  PERF.data = null;
+  BLEND.data = null;
+  gaResetExport();
+  BLEND.raw = null;
+  ['perfResult', 'indexResult', 'gaResult', 'merchantResult', 'blendResult'].forEach(id => { if ($(id)) $(id).innerHTML = ''; });
+  clearReportHost(['perf'], 'perfSections');
+  clearReportHost(['blend'], 'blendSections');
+  clearReportHost(['ga', 'gaEvents'], 'gaReport');
+  clearReportHost(Array.from($('merchantPreset')?.options || [], option => `merchant-${option.value}`), 'merchantReport');
+  ['loadPerf', 'blendRun', 'gaLoad', 'merchantRun'].forEach(id => { delete SHOWN_SETTINGS[id]; });
+  syncRunLabels();
+  ['perfCacheStatus', 'blendCacheStatus', 'gaReportCacheStatus'].forEach(id => setCacheNote(id, null));
+  void sessionClear(SESSION_KEYS.perf);
+  void sessionClear(SESSION_KEYS.blend);
+}
+function clearCallrailReport(){
+  REPORT_EPOCH += 1;
+  CR.data = null;
+  CR.calls = null;
+  CR.callsLoading = false;
+  CR.callsToken = (CR.callsToken || 0) + 1;
+  CR.callDetails = {};
+  CR.openCallId = '';
+  CR_PLAYER?.stop();
+  CR.lastRows = [];
+  CR.filters.sources = null;
+  CR.reportCache = null;
+  CR.filters.outcome = '';
+  CR.filters.callSearch = '';
+  if ($('crResult')) $('crResult').innerHTML = '';
+  clearReportHost(['cr'], 'crSections');
+  delete SHOWN_SETTINGS.crLoad;
+  syncRunLabels();
+  setCacheNote('crReportCacheStatus', null);
+  void sessionClear(SESSION_KEYS.cr);
+}
 function renderReportLoading(targetId, message){
   renderHtml(targetId, `<div class="report-loading" role="status"><span aria-hidden="true"></span>${escapeHtml(message)}</div>`);
 }
@@ -1022,7 +851,16 @@ function setPropertyMatch(title, message){
 }
 function setPanelContext(navId){
   const copy = PANEL_STATE[navId] || PANEL_STATE.navPerf;
-  $('scContext')?.classList.toggle('hidden', !copy.showSCContext);
+  const context = $('scContext');
+  if (!context) return;
+  context.classList.toggle('hidden', !copy.showSCContext);
+  // Search Console and Indexing share one property and URL, so the same
+  // controls move into whichever bar is open.
+  if (copy.showSCContext) $(navMap[navId])?.querySelector('.ws-bar')?.prepend(context);
+  syncPageField(navId);
+}
+function syncPageField(navId=document.querySelector('.nav button.active')?.id){
+  $('inspectUrlPill')?.classList.toggle('hidden', navId === 'navPerf' && $('perfScope')?.value !== 'page');
 }
 function clearResult(msg, targetId){
   const resolvedId = targetId || RESULT_TARGETS[document.querySelector('.nav button.active')?.id || 'navPerf'] || 'perfResult';
@@ -1033,6 +871,147 @@ function clearResult(msg, targetId){
     el.innerHTML = statusCard(msg);
   }
   animateIn(el);
+}
+
+/* ---------- shared report view ----------
+   Every report is described as data and drawn by report-kit.js. The builders
+   below only turn a tab's rows into that description. */
+const KIT = createReportKit({ escape: escapeHtml, csvCell });
+const REPORT_VIEW_KEY = 'mcReportViews';
+let REPORT_VIEW_TIMER = 0;
+KIT.onView(views => {
+  clearTimeout(REPORT_VIEW_TIMER);
+  REPORT_VIEW_TIMER = setTimeout(() => { void sessionSet(REPORT_VIEW_KEY, views); }, 250);
+});
+const SRC_COLOUR = { gsc:'#1fae5c', ga:'#7f77dd', cr:'#c9871f' };
+const COMPACT = new Intl.NumberFormat(undefined, { notation:'compact', maximumFractionDigits:1 });
+const compactAxis = value => Math.abs(value) >= 10000 ? COMPACT.format(value) : Number(value.toFixed(2)).toLocaleString();
+const FMT = {
+  count: value => Number(value || 0).toLocaleString(undefined, { maximumFractionDigits:0 }),
+  credit: value => formatAttributedValue(Number(Number(value || 0).toFixed(2))),
+  percent: digits => value => `${(Number(value || 0) * 100).toFixed(digits)}%`,
+  decimal: digits => value => Number(value || 0).toFixed(digits),
+  duration: value => formatDurationShort(value)
+};
+const DELTA = {
+  points: { type:'points', digits:2 },
+  pointsDown: { type:'points', digits:1, better:'down' },
+  rank: { type:'absolute', digits:1, better:'down' }
+};
+const COLUMN = {
+  clicks: { key:'clicks', label:'Clicks', format:FMT.count },
+  impressions: { key:'impressions', label:'Impressions', format:FMT.count },
+  ctr: { key:'ctr', label:'CTR', format:FMT.percent(2), sum:false, delta:DELTA.points },
+  position: { key:'position', label:'Position', format:FMT.decimal(1), sum:false, bar:false, delta:DELTA.rank },
+  sessions: { key:'sessions', label:'Sessions', format:FMT.count },
+  keyEvents: { key:'keyEvents', label:'Key events', format:FMT.credit },
+  cvr: { key:'cvr', label:'Conv. rate', format:FMT.percent(2), sum:false, delta:DELTA.points },
+  calls: { key:'total_calls', label:'Calls', format:FMT.count },
+  answered: { key:'answered_calls', label:'Answered', format:FMT.count },
+  missedRate: { key:'missedRate', label:'Missed', format:FMT.percent(0), sum:false, delta:DELTA.pointsDown },
+  firstTime: { key:'first_time_callers', label:'First-time', format:FMT.count },
+  duration: { key:'average_duration', label:'Avg length', format:FMT.duration, sum:false, delta:{ better:'none' } }
+};
+// Joins a period with the one before it. A row missing from a complete list
+// really was zero; one missing from a list cut at `cap` is unknown, and is left
+// without a comparison rather than shown as new.
+function pairRows(rows, prevRows, { cap=Infinity, compare=true, values, label=row => row.key || '(not set)', extra=() => ({}) }){
+  const before = new Map((prevRows || []).map(row => [row.key, row]));
+  const usable = compare && before.size > 0;
+  const blank = {};
+  const make = (row, prev, gone) => Object.assign({
+    key: row.key, label: label(row), gone,
+    values: values(row),
+    prev: usable && (prev || (prevRows.length < cap)) ? values(prev || blank) : null
+  }, extra(row));
+  const out = rows.map(row => { const prev = before.get(row.key); before.delete(row.key); return make(row, prev, false); });
+  if (usable && rows.length < cap){
+    before.forEach(prev => out.push(Object.assign(make(prev, prev, true), { values: values(blank) })));
+  }
+  return out;
+}
+// The rows that moved a figure most, offered as shortcuts above the report.
+function topMoves(tab, rows, column, limit=3){
+  return rows.filter(row => row.prev)
+    .map(row => ({ row, size: Number(row.values[column.key] || 0) - Number(row.prev[column.key] || 0) }))
+    .filter(item => Math.abs(item.size) >= 1)
+    .sort((a, b) => Math.abs(b.size) - Math.abs(a.size)).slice(0, limit)
+    .map(({ row, size }) => {
+      const tone = column.delta?.better === 'down' ? (size < 0 ? 'good' : 'bad') : (size > 0 ? 'good' : 'bad');
+      return { label: row.label, tab, row: row.key, gone: row.gone,
+        delta: { text: `${column.format(Math.abs(size))} ${column.label.toLowerCase()}`, direction: size > 0 ? 1 : -1, tone } };
+    });
+}
+// Daily values lined up with the dates on the axis. A missing day is zero for a
+// count, and a gap for a rate or a rank.
+function alignDaily(map, axis, { gap=false } = {}){
+  return axis.map(date => {
+    const value = map?.get?.(date);
+    return value === undefined || value === null || (gap && !Number(value)) ? (gap ? null : 0) : Number(value);
+  });
+}
+function changePhrase(name, current, previous, { plural=true } = {}){
+  const now = Number(current || 0), before = Number(previous || 0);
+  if (!before) return now ? `${name} ${plural ? 'are' : 'is'} new this period` : '';
+  const percent = (now - before) / before * 100;
+  if (Math.abs(percent) < 2) return `${name} held steady`;
+  return `${name} ${percent > 0 ? 'rose' : 'fell'} ${Math.abs(percent).toFixed(0)}%`;
+}
+const toneOf = (current, previous) => {
+  const before = Number(previous || 0);
+  if (!before) return 'neutral';
+  const percent = (Number(current || 0) - before) / before * 100;
+  return Math.abs(percent) < 2 ? 'neutral' : percent > 0 ? 'good' : 'bad';
+};
+const periodText = (range, prev) => `${dateSpan(range)}${prev?.start ? `, compared with ${dateSpan(prev)}` : ''}`;
+function optionTags(options, current){
+  return options.map(([value, label]) => `<option value="${escapeHtml(value)}" ${value === current ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
+}
+// What the reader last had open in each report, restored before any report is.
+const REPORT_VIEWS_READY = sessionGet(REPORT_VIEW_KEY).then(views => KIT.hydrate(views)).catch(() => {});
+// Run reads "Update" while the settings differ from the report on screen.
+const SHOWN_SETTINGS = {};
+const RUN_SETTINGS = {
+  loadPerf: () => controlSignature(['sites','perfScope','perfRange','dateStart','dateEnd','perfCompare'], $('perfScope')?.value === 'page' ? $('inspectUrl')?.value : ''),
+  gaLoad: () => controlSignature(['gaProps','gaRange','gaStart','gaEnd','gaCompare', ...(GA.mode === 'keyEvents' ? ['gaKeyBreakdown'] : ['gaDim','gaMetric'])],
+    [GA.mode, GA.mode === 'keyEvents' ? gaGetSelectedKeyEvents() : '']),
+  crLoad: () => controlSignature(['crAccount','crCompany','crRange','crStart','crEnd','crCompare','crDevice','crLeadStatus','crFirstTime','crMinDur','crMaxDur']),
+  blendRun: () => controlSignature(['sites','gaProps','crAccount','crCompany','blendRange','blendStart','blendEnd','blendCompare'], GA.keyEventSelections[gaCurrentPropertyId()] || []),
+  merchantRun: () => controlSignature(['merchantAccount','merchantPreset','merchantMethod','merchantRange','merchantStart','merchantEnd','merchantCountry','merchantCategory'])
+};
+function syncRunLabels(){
+  Object.entries(RUN_SETTINGS).forEach(([id, signature]) => {
+    const button = $(id);
+    if (!button) return;
+    const stale = SHOWN_SETTINGS[id] !== undefined && SHOWN_SETTINGS[id] !== signature();
+    const label = stale ? 'Update' : 'Run';
+    if (button.textContent !== label) button.textContent = label;
+    button.title = stale ? 'The settings changed since this report was loaded' : '';
+  });
+}
+function markSettingsShown(buttonId, signature){
+  SHOWN_SETTINGS[buttonId] = signature;
+  syncRunLabels();
+}
+// Popovers in a control bar: one open at a time, closed by Escape or a click
+// elsewhere. composedPath() is used because a click inside may redraw the very
+// element that was clicked.
+function mountControlBars(){
+  const open = () => qsa('.ws-pop[open]');
+  document.addEventListener('click', event => {
+    const path = event.composedPath();
+    open().forEach(pop => { if (!path.includes(pop)) pop.open = false; });
+    setTimeout(syncRunLabels, 0);
+  });
+  document.addEventListener('change', () => setTimeout(syncRunLabels, 0));
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    open().forEach(pop => { pop.open = false; pop.querySelector('summary')?.focus(); });
+  });
+}
+function clearReportHost(ids, host){
+  ids.forEach(id => KIT.forget(id));
+  if ($(host)) $(host).innerHTML = '';
 }
 
 /* ---------- URL & property helpers ---------- */
@@ -1074,12 +1053,15 @@ function setSites(sites){
   syncSitePickerLabel();
   renderSitePicker();
   autoSelectPropertyForUrl();
+  renderSettingsSummary();
 }
 function syncSitePickerLabel(){
   const label = $('sitePickerLabel');
   const sel = $('sites');
   if (!label || !sel) return;
-  label.textContent = sel.options.length ? (sel.selectedOptions?.[0]?.textContent || 'Select property') : 'No properties';
+  const chosen = sel.selectedOptions?.[0]?.textContent || '';
+  label.textContent = sel.options.length ? (chosen.trim().replace(/^sc-domain:/, '').replace(/\s*\(site\w+\)\s*$/, '') || 'Select property') : 'No properties';
+  label.title = chosen.trim();
 }
 function renderSitePicker(filterText=''){
   const list = $('sitePickerList');
@@ -1135,6 +1117,11 @@ function setSelectedSite(siteUrl, mode='manual'){
   renderSitePicker(state.ui.siteFilter || '');
   updatePropertyMeta(mode, mode === 'auto' ? siteUrl : '');
   setEnabled();
+  if (mode === 'manual'){
+    sessionSelectionRecord('sites', siteUrl);
+    perfFlagOtherProperty();
+    blendRenderSelectors();
+  }
 }
 function getPermissionFor(siteUrl){
   const entry = (state.sites || []).find(s => s.siteUrl === siteUrl);
@@ -1399,9 +1386,11 @@ function gaCurrentPropertyId(){
   return $('gaProps')?.value || '';
 }
 function isoDaysAgo(n){
+  // The local calendar date. toISOString() is UTC, which is a different day for
+  // part of the day everywhere but Greenwich.
   const d = new Date();
   d.setDate(d.getDate() - n);
-  return d.toISOString().slice(0,10);
+  return blendISO(d);
 }
 function ensureLaggedEnd(endIso){
   const t = todayISO();
@@ -1423,18 +1412,7 @@ function gaResolveDateRange(){
   }
   return { start, end: ensureLaggedEnd(end) };
 }
-function gaPreviousRange(start, end){
-  const msPerDay = 86400000;
-  const s = new Date(start + "T00:00:00");
-  const e = new Date(end + "T00:00:00");
-  const spanDays = Math.max(1, Math.round((e - s)/msPerDay) + 1);
-  const prevEnd = new Date(s.getTime() - msPerDay);
-  const prevStart = new Date(prevEnd.getTime() - (spanDays - 1) * msPerDay);
-  return {
-    start: prevStart.toISOString().slice(0,10),
-    end: prevEnd.toISOString().slice(0,10)
-  };
-}
+function gaPreviousRange(start, end){ return blendPrevRange({ start, end }); }
 function gaHasRows(report){
   return !!(report && Array.isArray(report.rows) && report.rows.length);
 }
@@ -1691,9 +1669,6 @@ function gaSyncGaActions(){
     const hasKeySelection = gaGetSelectedKeyEvents().length > 0;
     const hasKeyEvents = gaGetCurrentKeyEvents().length > 0;
     load.disabled = !prop || (GA.mode === 'keyEvents' && (!hasKeySelection || !hasKeyEvents || GA.loadingPropertyId === prop));
-    // Every panel's primary action is called Run. This one re-labels itself on
-    // each sync, so the name has to be set here rather than in the markup.
-    load.textContent = GA.mode === 'keyEvents' ? 'Run events' : 'Run';
   }
   const refresh = $('gaRefreshData');
   if (refresh) refresh.disabled = !prop;
@@ -1850,6 +1825,7 @@ async function loadGaPropsOnce({ forceRefresh=false } = {}){
   if (!r.ok) throw apiErrorFromResponse(r, "Failed to list GA properties");
   GA.propCacheMeta = r.cache || null;
   GA.props = r.data || [];
+  renderSettingsSummary();
   sel.innerHTML = "";
 
   const placeholder = document.createElement('option');
@@ -1954,6 +1930,10 @@ async function gaFetchKeyEventBundle({ propertyId, startDate, endDate, eventName
 async function gaLoadActiveReport({ forceRefresh=false } = {}){
   const prop = gaCurrentPropertyId();
   if (!prop) return clearResult("Pick a GA4 property.", 'gaResult');
+  // The newest request wins: a slower, older reply is dropped.
+  const token = GA.reportToken = (GA.reportToken || 0) + 1;
+  const superseded = () => token !== GA.reportToken;
+  const buttons = ['gaLoad', 'gaRefreshData'];
 
   let range;
   try{
@@ -1963,40 +1943,39 @@ async function gaLoadActiveReport({ forceRefresh=false } = {}){
   }
 
   gaResetExport();
+  const settings = RUN_SETTINGS.gaLoad();
   if (GA.mode === 'keyEvents'){
     const eventNames = gaGetSelectedKeyEvents(prop);
     if (!eventNames.length) return clearResult('Pick at least one event.', 'gaResult');
 
+    setReportBusy(buttons, true);
     renderReportLoading('gaResult', forceRefresh ? 'Refreshing key events…' : 'Loading key events…');
     try{
       const breakdown = $('gaKeyBreakdown')?.value || GA.breakdown;
       GA.breakdown = breakdown;
       void gaSetStored({ [GA_STORAGE_KEYS.breakdown]: GA.breakdown });
-      const currData = await gaFetchKeyEventBundle({
-        propertyId: prop,
-        startDate: range.start,
-        endDate: range.end,
-        eventNames,
-        breakdown,
-        forceRefresh
-      });
-
-      let prevData = null;
-      const cacheBits = [currData.cache];
-      if ($('gaCompare')?.checked){
-        const prevRange = gaPreviousRange(range.start, range.end);
-        prevData = await gaFetchKeyEventBundle({
+      const prevRange = $('gaCompare')?.checked ? gaPreviousRange(range.start, range.end) : null;
+      const [currData, prevData] = await Promise.all([
+        gaFetchKeyEventBundle({
+          propertyId: prop,
+          startDate: range.start,
+          endDate: range.end,
+          eventNames,
+          breakdown,
+          forceRefresh
+        }),
+        prevRange && gaFetchKeyEventBundle({
           propertyId: prop,
           startDate: prevRange.start,
           endDate: prevRange.end,
           eventNames,
           breakdown,
           forceRefresh
-        });
-        cacheBits.push(prevData.cache);
-      }
+        })
+      ]);
+      if (superseded()) return;
 
-      GA.reportCacheMeta = combineCacheMeta(cacheBits);
+      GA.reportCacheMeta = combineCacheMeta([currData.cache, prevData?.cache]);
       renderGaKeyEventsReport(currData, {
         start: range.start,
         end: range.end,
@@ -2004,14 +1983,18 @@ async function gaLoadActiveReport({ forceRefresh=false } = {}){
         prop,
         eventNames
       }, prevData);
+      markSettingsShown('gaLoad', settings);
       gaRenderReportCacheNote();
     }catch(e){
-      renderApiError('gaResult', e, 'gaRefreshData');
+      if (!superseded()) renderApiError('gaResult', e, 'gaRefreshData');
+    }finally{
+      if (!superseded()) setReportBusy(buttons, false);
     }
     return;
   }
 
   const dim = $('gaDim')?.value || 'date';
+  setReportBusy(buttons, true);
   renderReportLoading('gaResult', forceRefresh ? 'Refreshing Analytics report…' : 'Loading Analytics report…');
   try{
     const overviewBase = {
@@ -2066,6 +2049,7 @@ async function gaLoadActiveReport({ forceRefresh=false } = {}){
     })) : null);
 
     const settled = await Promise.all(requests.map(request => request || Promise.resolve(null)));
+    if (superseded()) return;
     const [trendResult, breakdownResult, prevTrendResult, prevBreakdownResult, channelResult, prevChannelResult] = settled;
 
     const currBundle = {
@@ -2081,9 +2065,12 @@ async function gaLoadActiveReport({ forceRefresh=false } = {}){
 
     GA.reportCacheMeta = combineCacheMeta(settled.filter(Boolean).map(item => item.cache));
     renderGaReport(currBundle, { start: range.start, end: range.end, dim, prop, metric: focusMetric }, prevBundle);
+    markSettingsShown('gaLoad', settings);
     gaRenderReportCacheNote();
   }catch(e){
-    renderApiError('gaResult', e, 'gaRefreshData');
+    if (!superseded()) renderApiError('gaResult', e, 'gaRefreshData');
+  }finally{
+    if (!superseded()) setReportBusy(buttons, false);
   }
 }
 
@@ -2122,25 +2109,30 @@ document.addEventListener('click', (e)=>{
   const shell = e.target?.closest?.('.ga-picker-shell');
   if (!shell) gaCloseKeyEventPicker();
 });
-on('navAnalytics','click', async ()=>{
+async function gaOpenPanel(){
+  // Matching the open tab is a convenience for a panel nobody has set up yet. It
+  // must not replace a chosen property, or a report that is already on screen.
+  const untouched = () => !gaCurrentPropertyId() && !$('gaReport')?.firstElementChild && !$('gaResult')?.querySelector('.report-loading');
   try{
     await loadGaPropsOnce();
-    const r = await send({ type: "gaDetectFromTab" });
-    if (r.ok && r.data && r.data.propertyId){
-      const sel = $('gaProps');
-      if (sel && Array.from(sel.options).some(o => o.value === r.data.propertyId)){
-        await gaSetSelectedProperty(r.data.propertyId);
-        clearResult(`Matched property: ${r.data.propertyName} (${r.data.measurementId || '—'})`, 'gaResult');
-      }
-    } else if (r.ok && r.data?.foundGIds?.length){
-      clearResult(`Found IDs: ${r.data.foundGIds.join(', ')}. No matching property.`, 'gaResult');
-    } else {
-      await gaHandlePropertyChange();
-    }
   }catch(e){
-    // non-fatal; keep UI usable
+    if (untouched()) renderApiError('gaResult', e, 'gaRefreshProps');
+    return;
   }
-});
+  if (gaCurrentPropertyId()){
+    await gaLoadKeyEvents(gaCurrentPropertyId()).catch(()=>{});
+    return;
+  }
+  const r = await send({ type: "gaDetectFromTab" });
+  if (!r.ok || !untouched()) return;
+  const match = r.data?.propertyId;
+  if (match && Array.from($('gaProps')?.options || []).some(o => o.value === match)){
+    await gaSetSelectedProperty(match);
+    notify(`Matched this tab to ${r.data.propertyName}.`);
+  }else if (r.data?.foundGIds?.length){
+    clearResult(`This page uses ${r.data.foundGIds.join(', ')}, which is not in your GA4 properties. Pick a property.`, 'gaResult');
+  }
+}
 $('gaRange').addEventListener('change', ()=>{
   const custom = $('gaRange').value === 'custom';
   setDateRangeMode('gaRange', 'gaStart', custom, { open:custom });
@@ -2164,13 +2156,6 @@ on('gaRefreshProps', 'click', async ()=>{
     }
   }
 });
-on('settingsRefreshGa', 'click', async ()=>{
-  try{
-    await loadGaPropsOnce({ forceRefresh:true });
-  }catch(e){
-    renderApiError('gaResult', e, 'gaRefreshData');
-  }
-});
 on('gaRefreshData', 'click', ()=>{ gaLoadActiveReport({ forceRefresh:true }); });
 $('gaExport').addEventListener('click', ()=>{
   if (!GA.lastExport) return clearResult('Load data first.', 'gaResult');
@@ -2186,11 +2171,6 @@ $('gaExport').addEventListener('click', ()=>{
 // Renderers
 function gaRowKey(row){
   return (row?.dimensionValues || []).map(value => value.value || '').join(' · ');
-}
-function gaMetricAccessor(report, metricName){
-  const index = Object.fromEntries((report?.metricHeaders || []).map((header, i) => [header.name, i]))[metricName];
-  if (index == null) return () => 0;
-  return row => Number(row?.metricValues?.[index]?.value || 0);
 }
 function gaReportRows(report, metricNames){
   if (!gaHasRows(report)) return [];
@@ -2210,7 +2190,7 @@ function gaConversionRate(sums){
 }
 function gaOverviewVerdict(sums, prevSums, movers){
   if (!prevSums || !Number(prevSums.sessions)){
-    return { text:'No comparable previous period — enable Compare to see what changed.', tone:'neutral' };
+    return { text:'Turn on Compare to see what changed.', tone:'neutral' };
   }
   const cvr = gaConversionRate(sums);
   const prevCvr = gaConversionRate(prevSums);
@@ -2229,130 +2209,127 @@ function gaOverviewVerdict(sums, prevSums, movers){
   if (Math.abs(sessionPct) < 5){
     return { text:`Sessions and conversion rate both held steady.`, tone:'neutral' };
   }
-  const top = movers && movers.length ? ` — ${movers[0].label} moved ${movers[0].delta}` : '';
+  const top = movers && movers.length ? `. ${movers[0].label} moved most, ${movers[0].delta}` : '';
   return {
     text: `Sessions ${sessionPct > 0 ? 'rose' : 'fell'} ${Math.abs(sessionPct).toFixed(0)}% with conversion rate unchanged${top}.`,
     tone: sessionPct > 0 ? 'good' : 'bad'
   };
 }
-function renderGaReport(currBundle, meta, prevBundle){
-  const trendReport = currBundle?.trend;
-  const breakdownReport = currBundle?.breakdown;
-  const summarySource = gaHasRows(trendReport) ? trendReport : breakdownReport;
-
-  if (!gaHasRows(summarySource)){
-    gaResetExport();
-    renderHtml('gaResult', buildInsightStage({
-      eyebrow: 'GA4',
-      title: 'Overview',
-      rangeLabel: `${meta.start} → ${meta.end}`,
-      verdict: { text:`No data for ${meta.start} → ${meta.end}. The property may have no traffic in this range, or the range may be too recent.`, tone:'neutral' }
-    }));
-    return;
-  }
-
-  const dimLabel = GA_DIM_LABELS[meta.dim] || meta.dim;
-  const focusMetric = GA_METRIC_LABELS[meta.metric] ? meta.metric : 'sessions';
-  const metricLabel = GA_METRIC_LABELS[focusMetric];
-  const sums = gaSummarizeReport(summarySource);
-  const prevSummarySource = gaHasRows(prevBundle?.trend) ? prevBundle.trend : prevBundle?.breakdown;
-  const prevSums = gaHasRows(prevSummarySource) ? gaSummarizeReport(prevSummarySource) : null;
-
-  const sessionSeries = gaMetricSeries(trendReport, 'sessions');
-  const prevSessionSeries = gaHasRows(prevBundle?.trend) ? gaMetricSeries(prevBundle.trend, 'sessions') : [];
-
-  const breakdownRows = gaHasRows(breakdownReport) ? breakdownReport.rows : [];
-  const prevBreakdownRows = gaHasRows(prevBundle?.breakdown) ? prevBundle.breakdown.rows : [];
-  const currSessions = gaMetricAccessor(breakdownReport, 'sessions');
-  const currKeyEvents = gaMetricAccessor(breakdownReport, 'keyEvents');
-
-  // Channel group is always shown, whatever dimension the user picked, because
-  // it is the split a client asks about first.
-  const channelRowsRaw = gaReportRows(currBundle?.channels, ['sessions', 'keyEvents']);
-  const prevChannelMap = new Map(
-    gaReportRows(prevBundle?.channels, ['sessions', 'keyEvents']).map(row => [row.key, row.sessions])
-  );
-  const channelSection = channelRowsRaw.length ? {
-    type: 'compare',
-    title: 'Sessions by default channel group',
-    items: channelRowsRaw.slice(0, 10).map(row => {
-      const prev = prevChannelMap.get(row.key) || 0;
-      return {
-        label: row.key || '—',
-        value: row.sessions,
-        prevValue: prev,
-        displayValue: formatMetricValue(row.sessions),
-        delta: prev ? metricDelta(row.sessions, prev, { digits:0 }) : { text:'', cls:'' }
-      };
-    })
-  } : null;
-
-  const movers = (meta.dim === 'date' || !prevBreakdownRows.length) ? [] : computeMovers(breakdownRows, prevBreakdownRows, {
-    keyFn: gaRowKey,
-    valueFn: currSessions,
-    limit: 5,
-    suffix: 'sessions',
-    metaFn: item => {
-      if (!item.row) return '';
-      const sessions = currSessions(item.row);
-      if (!sessions) return '';
-      return `cvr ${((currKeyEvents(item.row) / sessions) * 100).toFixed(1)}%`;
-    }
+function gaTabRows(report, prevReport, metrics, compare, options={}){
+  const values = row => {
+    const out = {};
+    metrics.forEach(name => { out[name] = Number(row[name] || 0); });
+    out.cvr = out.sessions ? out.keyEvents / out.sessions : null;
+    return out;
+  };
+  return pairRows(gaReportRows(report, metrics), gaReportRows(prevReport, metrics), Object.assign({ cap:200, compare, values }, options));
+}
+function gaMetricColumn(name){
+  if (COLUMN[name]) return COLUMN[name];
+  const type = GA_METRIC_FORMATS[name]?.type;
+  return { key:name, label:gaMetricLabel(name), format:value => gaFormatMetric(name, value),
+    // People, rates and averages do not add up across rows.
+    sum: !type && !/Users?$/.test(name),
+    delta: type === 'percent' ? Object.assign({}, DELTA.points, name === 'bounceRate' ? { better:'down' } : {}) : undefined };
+}
+function gaDailySeries(trend, prevTrend, range, prevRange, names){
+  const axis = blendDateAxis(range);
+  const prevAxis = prevRange ? blendDateAxis(prevRange) : [];
+  const read = (report, name) => {
+    const map = new Map();
+    gaReportRows(report, [name]).forEach(row => map.set(blendGaDate(row.key), row[name]));
+    return map;
+  };
+  const line = name => ({ now: alignDaily(read(trend, name), axis),
+    prev: gaHasRows(prevTrend) && prevRange ? alignDaily(read(prevTrend, name), axis.map((_, i) => prevAxis[i])) : null });
+  const lines = Object.fromEntries(names.map(name => [name, line(name)]));
+  const series = {};
+  names.forEach(name => {
+    series[name] = { label:gaMetricLabel(name), colour:SRC_COLOUR.ga, values:lines[name].now, prev:lines[name].prev,
+      format: name === 'keyEvents' ? FMT.credit : FMT.count, axisFormat:compactAxis };
   });
+  if (lines.sessions && lines.keyEvents){
+    const rate = (events, sessions) => events && sessions ? events.map((value, i) => sessions[i] ? value / sessions[i] : null) : null;
+    series.cvr = { label:'Conversion rate', colour:SRC_COLOUR.ga, values:rate(lines.keyEvents.now, lines.sessions.now),
+      prev:rate(lines.keyEvents.prev, lines.sessions.prev), weight:lines.sessions.now, prevWeight:lines.sessions.prev,
+      format:FMT.percent(2), axisFormat:FMT.percent(1), delta:DELTA.points };
+  }
+  return { axis, series };
+}
+function gaTiles(keys, sums, prevSums, series){
+  const read = (source, key) => !source ? null : key === 'cvr' ? gaConversionRate(source) : Number(source[key] || 0);
+  return keys.map(key => {
+    const format = key === 'cvr' ? FMT.percent(2) : key === 'keyEvents' ? FMT.credit : FMT.count;
+    const now = read(sums, key), before = read(prevSums, key);
+    return { key, label: key === 'cvr' ? 'Conversion rate' : gaMetricLabel(key), value:format(now), colour:SRC_COLOUR.ga,
+      delta: before === null ? null : KIT.change(now, before, key === 'cvr' ? DELTA.points : undefined),
+      was: before === null ? '' : format(before), spark: series[key]?.values };
+  });
+}
+function gaPropertyName(id){
+  const item = (GA.props || []).find(prop => String(prop.id) === String(id));
+  return item?.displayName || `Property ${id}`;
+}
+function gaNoData(message){
+  gaResetExport();
+  $('gaReport').innerHTML = '';
+  renderHtml('gaResult', statusCard(message, { forceTone:'info' }));
+}
+function renderGaReport(currBundle, meta, prevBundle){
+  const trend = currBundle?.trend, breakdown = currBundle?.breakdown;
+  const summary = gaHasRows(trend) ? trend : breakdown;
+  const range = { start:meta.start, end:meta.end };
+  if (!gaHasRows(summary)) return gaNoData(`No visits were recorded for ${dateSpan(range)}. The property may have had no traffic, or the range may be too recent.`);
 
-  renderHtml('gaResult', buildInsightStage({
-    eyebrow: 'GA4',
-    title: 'Overview',
-    rangeLabel: `${meta.start} → ${meta.end}`,
-    subtitle: `Breakdown by ${dimLabel}.`,
-    badges: [`Dimension: ${dimLabel}`, `Metric: ${metricLabel}`],
-    kpis: [
-      {
-        label: 'Sessions',
-        value: formatMetricValue(sums.sessions),
-        delta: metricDelta(sums.sessions, prevSums?.sessions)
-      },
-      {
-        label: 'Key events',
-        value: formatMetricValue(sums.keyEvents),
-        delta: metricDelta(sums.keyEvents, prevSums?.keyEvents)
-      },
-      {
-        label: 'Conversion rate',
-        value: formatMetricValue(gaConversionRate(sums), 'percent', 2),
-        delta: prevSums ? formatPointDelta(gaConversionRate(sums), gaConversionRate(prevSums), { digits:2 }) : { text:'—', cls:'' }
-      }
-    ],
-    verdict: gaOverviewVerdict(sums, prevSums, movers),
-    trend: sessionSeries.length > 1 ? {
-      values: sessionSeries,
-      compareValues: prevSessionSeries.length > 1 ? prevSessionSeries : null,
-      isTimeSeries: true,
-      label: 'Sessions per day'
-    } : null,
-    sections: [
-      // Requested order: cards -> trend -> channel-group breakdown -> movers.
-      channelSection,
-      movers.length ? {
-        type: 'movers',
-        title: `Biggest movers · ${dimLabel.toLowerCase()}`,
-        rows: movers
-      } : null,
-      breakdownRows.length ? {
-        type: 'details',
-        label: `All ${formatMetricValue(breakdownRows.length)} rows by ${dimLabel.toLowerCase()}`,
-        hint: `Sorted by ${metricLabel.toLowerCase()}`,
-        table: gaReportTableSection('', breakdownReport)
-      } : null
-    ]
-  }));
+  const prevSummary = gaHasRows(prevBundle?.trend) ? prevBundle.trend : prevBundle?.breakdown;
+  const sums = gaSummarizeReport(summary);
+  const prevSums = gaHasRows(prevSummary) ? gaSummarizeReport(prevSummary) : null;
+  const prevRange = prevSums ? gaPreviousRange(meta.start, meta.end) : null;
+  const { axis, series } = gaDailySeries(trend, prevBundle?.trend, range, prevRange, ['sessions', 'keyEvents', 'screenPageViews']);
+  const focus = GA_METRIC_LABELS[meta.metric] ? meta.metric : 'sessions';
+  const base = ['sessions', 'keyEvents'];
+  const focusOnly = !base.includes(focus);
+  const columns = [...(focusOnly ? [gaMetricColumn(focus)] : []), COLUMN.sessions, COLUMN.keyEvents, COLUMN.cvr];
+  const metrics = [...new Set([...base, focus])];
 
-  gaSetExport(`ga4-${meta.dim}-${meta.start}-${meta.end}.csv`, gaToCSV(breakdownReport || trendReport));
+  const channelRows = gaTabRows(currBundle?.channels, prevBundle?.channels, metrics, !!prevSums);
+  const channelTab = { key:'channel', label:'Channels', heading:'Channel', noun:'channels', primary:'sessions', count:gaReportRows(currBundle?.channels, base).length, colour:SRC_COLOUR.ga, columns, rows:channelRows };
+  const tabs = [channelTab];
+  if (meta.dim !== 'sessionDefaultChannelGroup' && gaHasRows(breakdown)){
+    const isDate = meta.dim === 'date';
+    const name = GA_DIM_LABELS[meta.dim] || meta.dim;
+    const isUrl = meta.dim === 'fullPageUrl';
+    const tab = {
+      key:'chosen', label:name, heading:name, noun:'rows', primary: focus, colour:SRC_COLOUR.ga, columns,
+      count: breakdown.rows.length,
+      // Days are compared by position in the chart, not by matching dates.
+      rows: gaTabRows(breakdown, isDate ? null : prevBundle?.breakdown, metrics, !!prevSums, {
+        label: row => isDate ? blendGaDate(row.key) : row.key || '(not set)',
+        extra: row => isDate ? { sub: shortDate(blendGaDate(row.key), { weekday:true }) } : isUrl ? { link: /^https?:/.test(row.key) ? row.key : `https://${row.key}` } : {}
+      }),
+      note: breakdown.rows.length >= 200 ? `Showing the top 200 by ${gaMetricLabel(focus).toLowerCase()}.` : ''
+    };
+    // The dimension someone picked is the one they want to read first.
+    if (isDate) tabs.push(tab); else tabs.unshift(tab);
+  }
+  const moving = tabs[0];
+  const verdict = gaOverviewVerdict(sums, prevSums, topMoves(moving.key, moving.rows, COLUMN.sessions, 1).map(item => ({ label:item.label, delta:`${item.delta.direction > 0 ? 'up' : 'down'} ${item.delta.text}` })));
+  const text = prevSums?.sessions ? verdict.text : `${FMT.count(sums.sessions)} sessions led to ${FMT.credit(sums.keyEvents)} key events.`;
+  renderHtml('gaResult', '');
+  KIT.render($('gaReport'), {
+    id:'ga', file:`ga4-${meta.start}-${meta.end}`,
+    context: `${gaPropertyName(meta.prop)} · ${periodText(range, prevRange)}`,
+    insight: { text, tone:verdict.tone },
+    highlights: topMoves(moving.key, moving.rows, COLUMN.sessions),
+    tiles: gaTiles(['sessions', 'keyEvents', 'cvr', 'screenPageViews'], sums, prevSums, series),
+    chart: { axis, series }, explorer: { tabs }
+  });
+  gaSetExport(`ga4-${meta.dim}-${meta.start}-${meta.end}.csv`, gaToCSV(breakdown || trend));
 }
 function gaKeyEventsVerdict(items, sums, prevSums){
   const withPrev = items.filter(item => Number(item.prevValue) > 0);
   if (!withPrev.length){
-    return { text:'No comparable previous period — enable Compare to see which events moved.', tone:'neutral' };
+    return { text:'Turn on Compare to see which events moved.', tone:'neutral' };
   }
   const scored = withPrev
     .map(item => ({
@@ -2366,7 +2343,7 @@ function gaKeyEventsVerdict(items, sums, prevSums){
   if (worst && worst.pct <= -35){
     const growth = best && best.pct >= 10 ? `${best.label} grew ${best.pct.toFixed(0)}%, but ` : '';
     return {
-      text: `${growth}${worst.label} fell ${Math.abs(worst.pct).toFixed(0)}% — worth checking for a tracking break.`,
+      text: `${growth}${worst.label} fell ${Math.abs(worst.pct).toFixed(0)}%. Check that its tracking still works.`,
       tone: 'warn'
     };
   }
@@ -2378,157 +2355,57 @@ function gaKeyEventsVerdict(items, sums, prevSums){
     return { text:'Key events held steady across every selected event.', tone:'neutral' };
   }
   const driver = pct > 0 ? best : worst;
-  const detail = driver ? ` — led by ${driver.label} at ${driver.pct > 0 ? '+' : ''}${driver.pct.toFixed(0)}%` : '';
+  const detail = driver ? `, led by ${driver.label} (${driver.pct > 0 ? 'up' : 'down'} ${Math.abs(driver.pct).toFixed(0)}%)` : '';
   return {
     text: `Key events ${pct > 0 ? 'rose' : 'fell'} ${Math.abs(pct).toFixed(0)}%${detail}.`,
     tone: pct > 0 ? 'good' : 'bad'
   };
 }
 function renderGaKeyEventsReport(currBundle, meta, prevBundle){
-  const summarySource = gaPickSummaryReport(currBundle);
-  if (!summarySource){
-    gaResetExport();
-    renderHtml('gaResult', buildInsightStage({
-      eyebrow: 'GA4',
-      title: 'Key events',
-      rangeLabel: `${meta.start} → ${meta.end}`,
-      verdict: { text:`No data for ${meta.start} → ${meta.end}. These events may not have fired in this range.`, tone:'neutral' }
-    }));
-    return;
-  }
+  const summary = gaPickSummaryReport(currBundle);
+  const range = { start:meta.start, end:meta.end };
+  if (!summary) return gaNoData(`None of the selected events fired between ${dateSpan(range)}.`);
 
-  const prevSummarySource = gaPickSummaryReport(prevBundle);
-  const sums = gaSummarizeReport(summarySource);
-  const prevSums = prevSummarySource ? gaSummarizeReport(prevSummarySource) : null;
-  const series = gaMetricSeries(currBundle.trend, 'keyEvents');
-  const prevSeries = gaHasRows(prevBundle?.trend) ? gaMetricSeries(prevBundle.trend, 'keyEvents') : [];
-  const selectionLabel = meta.eventNames.length === 1 ? meta.eventNames[0] : `${meta.eventNames.length} events selected`;
+  const prevSummary = gaPickSummaryReport(prevBundle);
+  const sums = gaSummarizeReport(summary);
+  const prevSums = prevSummary ? gaSummarizeReport(prevSummary) : null;
+  const prevRange = prevSums ? gaPreviousRange(meta.start, meta.end) : null;
+  const { axis, series } = gaDailySeries(currBundle.trend, prevBundle?.trend, range, prevRange, ['keyEvents', 'sessions']);
+
   // The breakdown can come back on a different dimension than the one asked for
   // when GA4 refused the attributed combination, so label what actually arrived.
-  const breakdownDim = currBundle.breakdownDim || meta.breakdown;
-  const breakdownLabel = GA_DIM_LABELS[breakdownDim] || breakdownDim;
-  const breakdownAttributed = gaIsAttributionDim(breakdownDim);
+  const dim = currBundle.breakdownDim || meta.breakdown;
+  const dimLabel = GA_DIM_LABELS[dim] || dim;
+  const attributed = gaIsAttributionDim(dim);
+  const sameDim = prevBundle && (prevBundle.breakdownDim || meta.breakdown) === dim;
+  const eventRows = pairRows(gaReportRows(currBundle.eventTotals, ['keyEvents', 'eventCount']), gaReportRows(prevBundle?.eventTotals, ['keyEvents', 'eventCount']),
+    { compare: !!prevSums, values: row => ({ keyEvents:Number(row.keyEvents || 0), eventCount:Number(row.eventCount || 0) }) });
+  const splitRows = pairRows(gaReportRows(currBundle.breakdown, ['keyEvents']), sameDim ? gaReportRows(prevBundle.breakdown, ['keyEvents']) : [],
+    { cap:50, compare: !!prevSums, values: row => ({ keyEvents:Number(row.keyEvents || 0) }) });
+  const total = splitRows.reduce((sum, row) => sum + row.values.keyEvents, 0);
+  splitRows.forEach(row => { row.values.share = total ? row.values.keyEvents / total : null; });
+  const share = { key:'share', label:'Share', format:FMT.percent(0), sum:false };
 
-  const currEvents = gaMetricAccessor(currBundle.eventTotals, 'keyEvents');
-  const prevEventsAccessor = gaMetricAccessor(prevBundle?.eventTotals, 'keyEvents');
-  const prevByEvent = new Map();
-  if (gaHasRows(prevBundle?.eventTotals)){
-    prevBundle.eventTotals.rows.forEach(row => {
-      prevByEvent.set(gaRowKey(row), prevEventsAccessor(row));
-    });
-  }
-  const compareItems = gaHasRows(currBundle.eventTotals)
-    ? currBundle.eventTotals.rows.map(row => {
-        const label = gaRowKey(row) || '—';
-        const value = currEvents(row);
-        const prevValue = prevByEvent.get(label) || 0;
-        return {
-          label,
-          value,
-          prevValue,
-          displayValue: formatAttributedValue(value),
-          delta: prevValue ? metricDelta(value, prevValue, { digits:0 }) : { text:'', cls:'' }
-        };
-      })
-    : [];
-
-  const isChannelBreakdown = breakdownAttributed || breakdownDim === GA_SESSION_CHANNEL_DIM;
-  const channelAgg = new Map();
-  (isChannelBreakdown
-    ? gaReportRows(currBundle.breakdown, ['keyEvents'])
-    : []
-  ).forEach(row => {
-    const key = row.key || '';
-    if (!key) return;
-    channelAgg.set(key, { key, keyEvents: row.keyEvents });
+  const verdict = gaKeyEventsVerdict(eventRows.map(row => ({ label:row.label, value:row.values.keyEvents, prevValue:row.prev?.keyEvents || 0 })), sums, prevSums);
+  renderHtml('gaResult', '');
+  KIT.render($('gaReport'), {
+    id:'gaEvents', file:`ga4-key-events-${meta.start}-${meta.end}`,
+    context: `${gaPropertyName(meta.prop)} · ${meta.eventNames.length === 1 ? meta.eventNames[0] : `${meta.eventNames.length} events`} · ${periodText(range, prevRange)}`,
+    insight: { text: prevSums ? verdict.text : `${FMT.credit(sums.keyEvents)} key events were recorded.`, tone:verdict.tone },
+    highlights: topMoves('events', eventRows, COLUMN.keyEvents),
+    tiles: gaTiles(['keyEvents', 'cvr', 'sessions'], sums, prevSums, series),
+    chart: { axis, series },
+    explorer: { tabs: [
+      { key:'events', label:'Events', heading:'Event', noun:'events', primary:'keyEvents', count:eventRows.filter(row => !row.gone).length, colour:SRC_COLOUR.ga,
+        columns:[COLUMN.keyEvents, { key:'eventCount', label:'Event count', format:FMT.count }], rows:eventRows },
+      { key:'split', label:dimLabel, heading:dimLabel, noun:'rows', primary:'keyEvents', count:splitRows.filter(row => !row.gone).length, colour:SRC_COLOUR.ga,
+        columns:[COLUMN.keyEvents, share], rows:splitRows,
+        note: currBundle.attributionError
+          ? 'GA4 would not serve the attributed split for this property, so these channels are session-scoped and will not match Advertising → Key event performance.'
+          : attributed ? 'Credited the same way as Advertising → Key event performance in GA4.' : '' }
+    ] }
   });
-  const keyChannelRows = Array.from(channelAgg.values()).sort((a,b) => b.keyEvents - a.keyEvents);
-  const keyChannelSection = keyChannelRows.length ? {
-    type: 'compare',
-    title: `Key events by ${breakdownLabel.toLowerCase()}`,
-    items: keyChannelRows.map(row => ({
-      label: row.key,
-      value: row.keyEvents,
-      prevValue: 0,
-      displayValue: formatAttributedValue(row.keyEvents),
-      delta: { text:'', cls:'' }
-    }))
-  } : null;
-
-  const sessions = Number(sums.sessions || 0);
-  const prevSessions = Number(prevSums?.sessions || 0);
-
-  renderHtml('gaResult', buildInsightStage({
-    eyebrow: 'GA4',
-    title: 'Key events',
-    rangeLabel: `${meta.start} → ${meta.end}`,
-    subtitle: currBundle.attributionError
-      ? `${selectionLabel} — GA4 would not serve the attributed breakdown for this property, so the channel split below is session-scoped and will not match Advertising → Key event performance.`
-      : selectionLabel,
-    badges: [
-      `Breakdown: ${breakdownLabel}`,
-      breakdownAttributed ? 'Attributed · matches Advertising → Key event performance' : null
-    ].filter(Boolean),
-    kpis: [
-      {
-        label: 'Key events',
-        value: formatAttributedValue(sums.keyEvents),
-        delta: metricDelta(sums.keyEvents, prevSums?.keyEvents)
-      },
-      {
-        label: 'Conversion rate',
-        value: formatMetricValue(sessions ? (Number(sums.keyEvents || 0) / sessions) : 0, 'percent', 2),
-        delta: (sessions && prevSessions)
-          ? formatPointDelta(Number(sums.keyEvents || 0) / sessions, Number(prevSums.keyEvents || 0) / prevSessions, { digits:2 })
-          : { text:'—', cls:'' }
-      },
-      {
-        label: 'Sessions',
-        value: formatMetricValue(sums.sessions),
-        delta: metricDelta(sums.sessions, prevSums?.sessions)
-      }
-    ],
-    verdict: gaKeyEventsVerdict(compareItems, sums, prevSums),
-    trend: series.length > 1 ? {
-      values: series,
-      compareValues: prevSeries.length > 1 ? prevSeries : null,
-      isTimeSeries: true,
-      label: 'Key events per day'
-    } : null,
-    sections: [
-      // Requested order: cards -> trend -> channel breakdown -> events.
-      keyChannelSection,
-      compareItems.length ? {
-        type: 'compare',
-        title: 'By event',
-        items: compareItems
-      } : null,
-      gaHasRows(currBundle.breakdown) ? {
-        type: 'details',
-        label: `Breakdown by ${breakdownLabel.toLowerCase()}`,
-        hint: 'Sorted by key events',
-        table: gaReportTableSection('', currBundle.breakdown)
-      } : null
-    ]
-  }));
-
-  gaSetExport(`ga4-key-events-${breakdownDim}-${meta.start}-${meta.end}.csv`, gaToCSV(currBundle.breakdown));
-}
-function gaReportTableSection(title, data){
-  if (!gaHasRows(data)) return null;
-  return {
-    title,
-    columns: (data.dimensionHeaders || []).map(header => ({
-      label: GA_DIM_LABELS[header.name] || header.name
-    })).concat((data.metricHeaders || []).map(header => ({
-      label: gaMetricLabel(header.name),
-      numeric: true
-    }))),
-    rows: data.rows.map(row => (
-      (row.dimensionValues || []).map(value => value.value || '—')
-        .concat((row.metricValues || []).map(value => gaNf(value.value || 0)))
-    ))
-  };
+  gaSetExport(`ga4-key-events-${dim}-${meta.start}-${meta.end}.csv`, gaToCSV(currBundle.breakdown));
 }
 function gaSummarizeReport(report){
   const sums = {};
@@ -2541,18 +2418,12 @@ function gaSummarizeReport(report){
   }
   return sums;
 }
-function gaMetricSeries(report, metricName){
-  const metricIndex = Object.fromEntries((report?.metricHeaders || []).map((h, i) => [h.name, i]))[metricName];
-  if (metricIndex == null) return [];
-  return (report?.rows || []).map(row => Number(row.metricValues?.[metricIndex]?.value || 0));
-}
 function gaPickSummaryReport(bundle){
   if (gaHasRows(bundle?.eventTotals)) return bundle.eventTotals;
   if (gaHasRows(bundle?.trend)) return bundle.trend;
   if (gaHasRows(bundle?.breakdown)) return bundle.breakdown;
   return null;
 }
-function gaNf(n){ return Number(n || 0).toLocaleString(); }
 function gaPctDelta(curr, prev){
   if (prev == null || prev === 0) return { text:"—", cls:"" };
   const d = ((curr - prev) / prev) * 100;
@@ -2599,12 +2470,64 @@ function monthEndISO(d=new Date()){
 function setServiceActive(id, connected){
   const el = $(id);
   if (!el) return;
-  el.hidden = !connected;
-  el.classList.toggle('is-active', !!connected);
+  el.textContent = connected ? 'Connected' : 'Not connected';
+  el.classList.toggle('is-on', !!connected);
+  el.classList.remove('is-bad');
 }
 function setCallrailSettingsConnected(connected){
-  setServiceActive('callrailActiveStatus', connected);
   $('settingsCallrailCard')?.classList.toggle('is-connected', !!connected);
+  renderCallrailSetting();
+}
+// The key field shows only when there is something to type: no key yet, a key
+// that failed, or a key being replaced.
+function renderCallrailSetting(){
+  const card = $('settingsCallrailCard');
+  if (!card || !CR.inited) return;
+  const connected = card.classList.contains('is-connected');
+  const busy = !connected && !!(CR.connecting || CR.savingKey);
+  const failed = CR.hasKey && !connected && !busy;
+  if (!connected) CR.replacingKey = false;
+  setServiceActive('callrailActiveStatus', connected);
+  const pill = $('callrailActiveStatus');
+  if (busy) pill.textContent = 'Connecting…';
+  if (failed){ pill.textContent = 'Not working'; pill.classList.add('is-bad'); }
+  const count = CR.accounts?.length || 0;
+  const note = $('crStatus');
+  note.textContent = CR.keyNotice || (connected ? `${count} account${count === 1 ? '' : 's'} available.`
+    : busy ? 'Checking the key with CallRail.'
+    : failed ? (CR.statusText || 'CallRail did not accept the key.')
+    : 'Adds calls, sources and recordings to your reports.');
+  note.classList.toggle('is-bad', !!CR.keyNotice || failed);
+  $('crKeyForm').hidden = (connected && !CR.replacingKey) || (busy && !CR.savingKey);
+  $('crKeyCancel').hidden = !CR.replacingKey;
+  $('crSaveKey').disabled = !!CR.savingKey;
+  $('crSaveKey').textContent = CR.savingKey ? 'Connecting…' : 'Connect';
+  $('settingsRefreshCallrail').hidden = !CR.hasKey || busy || CR.replacingKey;
+  $('settingsRefreshCallrail').textContent = failed ? 'Try again' : 'Reload accounts';
+  $('crReplaceKey').hidden = !connected || CR.replacingKey;
+  $('crDisconnect').hidden = !CR.hasKey || busy || CR.replacingKey;
+  renderSettingsSummary();
+}
+// What the Google account opens. A count shows once that list has been loaded.
+function renderSettingsSummary(){
+  const summary = $('settingsSummary');
+  if (!summary) return;
+  const google = !!$('settingsGoogleCard')?.classList.contains('is-connected');
+  const callrail = !!$('settingsCallrailCard')?.classList.contains('is-connected');
+  summary.textContent = google && callrail ? 'Google and CallRail are connected'
+    : google ? 'Google is connected' : callrail ? 'CallRail is connected' : 'Connect an account to load reports';
+  const host = $('settingsServices');
+  host.hidden = !google;
+  if (!google) return;
+  const services = [
+    ['navPerf', 'Search Console', state.sites?.length],
+    ['navAnalytics', 'Analytics', GA.props?.length],
+    ['navGoogleAds', 'Google Ads'],
+    ['navGbp', 'Business Profile'],
+    ['navMerchant', 'Merchant Center']
+  ];
+  host.innerHTML = '<span>Used for</span>' + services.map(([nav, name, count]) =>
+    `<button type="button" class="st-chip" data-open-tab="${nav}" title="Open ${name}">${name}${count ? ` <b>${count}</b>` : ''}</button>`).join('');
 }
 async function crGetStored(){
   const preferenceKeys = [
@@ -2756,6 +2679,7 @@ async function crLoadCompanies({ forceRefresh=false } = {}){
   const accountId = $('crAccount')?.value;
   if (!accountId) return;
   const r = await send({ type:'callrailListCompanies', accountId, forceRefresh: !!forceRefresh });
+  if ($('crAccount')?.value !== accountId) return; // another account was picked meanwhile
   if (!r.ok) throw apiErrorFromResponse(r, 'Failed to list companies');
   CR.companyCache = r.cache || null;
   CR.companies = (r.data?.companies || []).map(c => ({ id:c.id, name:c.name }));
@@ -2769,18 +2693,32 @@ async function crLoadCompanies({ forceRefresh=false } = {}){
   crRenderListCacheNote();
 }
 
+// Several panels need CallRail set up, often at the same moment, so they all wait
+// on the same set-up. A failed connection is tried again on the next visit.
 async function crEnsureInit(){
-  if (CR.inited) return;
+  await (CR.initPromise ||= crInit());
+  if (CR.hasKey && !CR.accounts?.length) await crConnect();
+}
+function crConnect(){
+  if (CR.connecting) return CR.connecting;
+  CR.connecting = crLoadAccounts()
+    .then(() => { try{ crRenderConnection(); }catch(_){} })
+    .catch(e => {
+      setCallrailSettingsConnected(false);
+      crSetStatus(e.message || String(e));
+      if (!CR.data) renderApiError('crResult', e, 'crRefreshLists');
+    })
+    .finally(() => { CR.connecting = null; renderCallrailSetting(); });
+  renderCallrailSetting();
+  return CR.connecting;
+}
+async function crInit(){
   CR.inited = true;
 
   // restore saved values
   const stored = await crGetStored();
-  const hasKey = !!stored.callrailApiKey;
+  const hasKey = CR.hasKey = !!stored.callrailApiKey;
   setCallrailSettingsConnected(false);
-  $('crDisconnect')?.setAttribute('style', hasKey ? '' : 'opacity:.6; pointer-events:none');
-  if (hasKey){
-    $('crApiKey').value = '••••••••••';
-  }
 
   // Restore ranges/filters
   const rangeSelect = $('crRange');
@@ -2813,18 +2751,34 @@ async function crEnsureInit(){
     }catch(e){ setCallrailSettingsConnected(false); crSetStatus(e.message || String(e), true); }
   });
   on('settingsRefreshCallrail','click', async ()=>{
+    setReportBusy(['settingsRefreshCallrail'], true);
     try{
       await crLoadAccounts({ forceRefresh:true });
+      notify('CallRail accounts reloaded.');
     }catch(e){ setCallrailSettingsConnected(false); crSetStatus(e.message || String(e), true); }
+    finally{ setReportBusy(['settingsRefreshCallrail'], false); }
   });
+  const setKeyNotice = text => { CR.keyNotice = text; renderCallrailSetting(); };
+  on('crApiKey','input', () => { if (CR.keyNotice) setKeyNotice(''); });
+  on('crReplaceKey','click', () => { CR.replacingKey = true; renderCallrailSetting(); $('crApiKey').focus(); });
+  on('crKeyCancel','click', () => { CR.replacingKey = false; $('crApiKey').value = ''; setKeyNotice(''); $('crReplaceKey').focus(); });
 
-  on('crSaveKey','click', async ()=>{
+  on('crKeyForm','submit', async event => {
+    event.preventDefault();
+    if (CR.savingKey) return;
+    const val = $('crApiKey').value.trim();
+    if (!val){
+      setKeyNotice('Paste a key first.');
+      $('crApiKey').focus();
+      return;
+    }
+    CR.savingKey = true;
+    CR.keyNotice = '';
     try{
-      const val = $('crApiKey')?.value?.trim();
-      if (!val || val === '••••••••••'){
-        return crSetStatus('Paste an API key.', true);
-      }
       await crSetStored({ callrailApiKey: val });
+      CR.hasKey = true;
+      CR.accounts = null;
+      clearCallrailReport();
       setCallrailSettingsConnected(false);
       await send({ type:'callrailInvalidateCache' }).catch(()=>null);
       CR.accountCache = null;
@@ -2832,13 +2786,18 @@ async function crEnsureInit(){
       CR.reportCache = null;
       crRenderListCacheNote();
       crRenderReportCacheNote();
-      $('crApiKey').value = '••••••••••';
-      $('crDisconnect')?.setAttribute('style','');
       await crLoadAccounts({ forceRefresh:true });
+      // Kept in the field after a failure, so it can be corrected.
+      $('crApiKey').value = '';
+      notify('CallRail connected.');
     }catch(e){ crSetStatus(e.message || String(e), true); }
+    finally{ CR.savingKey = false; renderCallrailSetting(); }
   });
   on('crDisconnect','click', async ()=>{
     await crSetStored({ callrailApiKey:'', callrailAccountNumericId:'', callrailCompanyId:'' });
+    CR.hasKey = false;
+    CR.accounts = null;
+    clearCallrailReport();
     await send({ type:'callrailInvalidateCache' }).catch(()=>null);
     CR.accountCache = null;
     CR.companyCache = null;
@@ -2847,15 +2806,14 @@ async function crEnsureInit(){
     $('crAccount').innerHTML = '<option value="">Select account</option>';
     $('crCompany').innerHTML = '<option value="">All companies</option>';
     $('crResult').innerHTML = '';
-    $('crDisconnect')?.setAttribute('style','opacity:.6; pointer-events:none');
+    CR.keyNotice = '';
     setCallrailSettingsConnected(false);
     crRenderListCacheNote();
     crRenderReportCacheNote();
     crSetStatus('Disconnected.');
   });
 
-  on('crLoad','click', ()=> crLoadSummary({ forceRefresh:false }));
-  on('crRefreshData','click', ()=> crLoadSummary({ forceRefresh:true }));
+  // Run and refresh are wired once, in mountCallRail().
   on('crExport','click', ()=>{
     if (!CR.lastRows?.length) return;
     const csv = crRowsToCSV(CR.lastRows, CR.lastMeta);
@@ -2868,11 +2826,8 @@ async function crEnsureInit(){
     URL.revokeObjectURL(url);
   });
 
-  // If key already stored, auto-connect + load accounts once
-  if (hasKey){
-    try{ await crLoadAccounts(); }
-    catch(e){ setCallrailSettingsConnected(false); crSetStatus(e.message || String(e), true); }
-  }else{
+  // With a key stored, crEnsureInit() connects next.
+  if (!hasKey){
     setCallrailSettingsConnected(false);
     crSetStatus('Add an API key in Settings.');
     crFillSelect('crAccount', [], {placeholder:'Add API key'});
@@ -2882,9 +2837,6 @@ async function crEnsureInit(){
   }
 }
 
-// initialize CallRail when tab opened
-on('navCallRail','click', ()=>{ crEnsureInit(); });
-on('navSettings','click', ()=>{ crEnsureInit(); });
 
 // Ends CallRail
 
@@ -3046,7 +2998,7 @@ async function collectActivePageDiagnostics(options = {}){
     diagnostics.robotsTxt.url = robotsUrl;
     diagnostics.robotsTxt.checked = true;
     try {
-      const response = await fetch(robotsUrl, { credentials: 'omit', cache: 'no-store' });
+      const response = await fetch(robotsUrl, { credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(6000) });
       diagnostics.robotsTxt.ok = response.ok;
       diagnostics.robotsTxt.status = response.status;
       const text = response.ok ? await response.text() : '';
@@ -3062,8 +3014,8 @@ async function collectActivePageDiagnostics(options = {}){
     diagnostics.sitemap.probeUrl = `${location.origin.replace(/\/$/, '')}/sitemap.xml`;
     if (!diagnostics.sitemap.found) {
       try {
-        let response = await fetch(diagnostics.sitemap.probeUrl, { method: 'HEAD', credentials: 'omit', cache: 'no-store' });
-        if (!response.ok || response.status === 405) response = await fetch(diagnostics.sitemap.probeUrl, { credentials: 'omit', cache: 'no-store' });
+        let response = await fetch(diagnostics.sitemap.probeUrl, { method: 'HEAD', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(6000) });
+        if (!response.ok || response.status === 405) response = await fetch(diagnostics.sitemap.probeUrl, { credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(6000) });
         if (response.ok) {
           diagnostics.sitemap.found = true;
           diagnostics.sitemap.entries = uniq([...diagnostics.sitemap.entries, diagnostics.sitemap.probeUrl]);
@@ -3206,13 +3158,17 @@ function setPanelLoadState(key, loading){
   const button = buttonId ? $(buttonId) : null;
   if (button) button.disabled = !!loading;
 }
+const SCAN_TIMEOUT_TEXT = 'Could not scan the page because it did not finish loading. Wait for it, or reload it, then run the scan again.';
+const SCAN_BLOCKED_TEXT = 'Could not read this page. Chrome blocks extensions on some pages, such as its own settings and the Web Store. Open a public page, then scan again.';
 async function runOnPageAudit({ reason='button' } = {}){
   if (state.ui.panelLoads.onPage) return false;
   setPanelLoadState('onPage', true);
   renderReportLoading('onPageResult', 'Scanning the active page…');
   try{
-    const { results } = await runActivePageDiagnostics({ mode: 'onpage', includeFetch: true });
-    renderOnPage(results?.[0]?.result || {});
+    const { results } = await withTimeout(runActivePageDiagnostics({ mode: 'onpage', includeFetch: true }), 25000, SCAN_TIMEOUT_TEXT);
+    const page = results?.[0]?.result;
+    if (!page) throw new Error(SCAN_BLOCKED_TEXT);
+    renderOnPage(page);
     return true;
   }catch(err){
     clearResult('❌ ' + (err?.message || err), 'onPageResult');
@@ -3232,11 +3188,12 @@ async function runStructuredDataScan({ reason='button' } = {}){
   }
   renderReportLoading('structuredDataResult', 'Scanning page structured data…');
   try{
-    const [{ result }] = await chrome.scripting.executeScript({
+    const results = await withTimeout(chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: extractStructuredDataFromPage
-    });
-    renderStructuredData(result || { url: tab.url || '', items: [], counts: {}, errors: [] });
+    }), 25000, SCAN_TIMEOUT_TEXT);
+    if (!results?.[0]?.result) throw new Error(SCAN_BLOCKED_TEXT);
+    renderStructuredData(results[0].result);
     return true;
   }catch(err){
     clearResult('❌ ' + (err?.message || err), 'structuredDataResult');
@@ -3303,18 +3260,6 @@ function humanizeInspectionValue(value){
   };
   if (map[key]) return map[key];
   return toTitleCase(key.replace(/_/g, ' '));
-}
-function formatInspectionDate(value){
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return escapeHtml(String(value));
-  return escapeHtml(date.toLocaleString([], {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit'
-  }));
 }
 function inspectionBadge(value){
   return stateBadge(humanizeInspectionValue(value));
@@ -3386,12 +3331,6 @@ function auditStatusLabel(status){
   const map = { pass: 'Pass', warning: 'Warning', error: 'Error', info: 'Info' };
   return map[status] || 'Info';
 }
-function auditStatusClass(status){
-  if (status === 'pass') return 'good';
-  if (status === 'warning') return 'ok';
-  if (status === 'error') return 'bad';
-  return '';
-}
 function createAuditCheck(section, key, status, label, summary, value='', tips=[], details=''){
   return { section, key, status, label, summary, value, tips, details };
 }
@@ -3407,175 +3346,70 @@ function uiNode(tag, className='', text=''){
   if (text !== '') node.textContent = String(text);
   return node;
 }
-function createAuditCheckNode(check){
-  const details = Array.isArray(check.details) ? check.details.filter(Boolean) : [check.details].filter(Boolean);
-  const tips = Array.isArray(check.tips) ? check.tips.filter(Boolean) : [];
-  const article = uiNode('article', 'audit-check');
-  const head = uiNode('div', 'audit-check__head');
-  const copy = uiNode('div');
-  copy.append(uiNode('strong', '', check.label), uiNode('p', '', check.summary));
-  const statusClass = auditStatusClass(check.status);
-  head.append(copy, uiNode('span', `badge${statusClass ? ` ${statusClass}` : ''}`, auditStatusLabel(check.status)));
-  article.append(head);
-  if (check.value) article.append(uiNode('div', 'audit-check__value', check.value));
-  const appendList = (className, items) => {
-    if (!items.length) return;
-    const list = uiNode('ul', className);
-    items.forEach(item => list.append(uiNode('li', '', item)));
-    article.append(list);
-  };
-  appendList('audit-detail-list', details);
-  appendList('audit-tip-list', tips);
-  return article;
+/* ---------- indexing ---------- */
+const TONE_MARK = { good:'✓', warn:'!', bad:'×', idle:'–' };
+function inspectionTone(value){
+  const key = String(value || '').toUpperCase();
+  if (!key || /UNSPECIFIED/.test(key)) return 'idle';
+  if (/^(PASS|SUCCESSFUL|ALLOWED|INDEXING_ALLOWED)$/.test(key)) return 'good';
+  if (/^(NEUTRAL|PARTIAL|WARNING)$/.test(key)) return 'warn';
+  return 'bad';
 }
 function renderIndexing(data){
   const inspection = data?.inspectionResult || data;
   if (!inspection) return clearResult('No data returned.', 'indexResult');
-
   const idx = inspection.indexStatusResult || {};
   const rich = inspection.richResultsResult || {};
   const mobile = inspection.mobileUsabilityResult || null;
-  const livePage = data?.livePage || null;
+  const live = data?.livePage || null;
   const sitemaps = Array.isArray(idx.sitemap) ? idx.sitemap : [];
-  const referringUrls = Array.isArray(idx.referringUrls) ? idx.referringUrls : [];
-  const richGroups = Array.isArray(rich.detectedItems) ? rich.detectedItems : [];
-  const richItemCount = richGroups.reduce((sum, group) => sum + ((group?.items || []).length), 0);
-  const mobileIssues = Array.isArray(mobile?.issues) ? mobile.issues : [];
-  const cards = [];
-
-  cards.push(`
-    <div class="card summary-card">
-      <div class="summary-card__header">
-        <div>
-          <h4>Page indexing</h4>
-          <p>Selected URL.</p>
-        </div>
-        ${inspectionBadge(idx.verdict || 'VERDICT_UNSPECIFIED')}
-      </div>
-      <div class="meta-line">
-        <span class="badge">${escapeHtml(idx.coverageState || 'Coverage unknown')}</span>
-        <span class="badge">${escapeHtml(humanizeInspectionValue(idx.pageFetchState || 'PAGE_FETCH_STATE_UNSPECIFIED'))}</span>
-        <span class="badge">${escapeHtml(humanizeInspectionValue(idx.crawledAs || 'CRAWLING_USER_AGENT_UNSPECIFIED'))}</span>
-      </div>
-      <div class="metric-strip">
-        <div class="metric-tile"><span>Sitemaps</span><strong>${sitemaps.length.toLocaleString()}</strong></div>
-        <div class="metric-tile"><span>Referring URLs</span><strong>${referringUrls.length.toLocaleString()}</strong></div>
-        <div class="metric-tile"><span>Rich result items</span><strong>${richItemCount.toLocaleString()}</strong></div>
-        <div class="metric-tile"><span>Mobile issues</span><strong>${mobileIssues.length.toLocaleString()}</strong></div>
-      </div>
-      ${inspection.inspectionResultLink ? `
-        <div class="sd-actions">
-          <a class="chip chip--accent" href="${escapeHtml(inspection.inspectionResultLink)}" target="_blank" rel="noopener">Open in GSC</a>
-        </div>
-      ` : ''}
+  const referring = Array.isArray(idx.referringUrls) ? idx.referringUrls : [];
+  const groups = Array.isArray(rich.detectedItems) ? rich.detectedItems : [];
+  const items = groups.reduce((sum, group) => sum + (group?.items || []).length, 0);
+  const human = value => humanizeInspectionValue(value || 'UNSPECIFIED').replace(/^Unspecified$/i, 'Unknown');
+  const verdict = inspectionTone(idx.verdict);
+  const fetched = inspectionTone(idx.pageFetchState);
+  const crawled = idx.lastCrawlTime ? 'good' : 'idle';
+  const allowed = [idx.robotsTxtState, idx.indexingState].map(inspectionTone);
+  const allow = allowed.includes('bad') ? 'bad' : allowed.includes('good') ? 'good' : 'idle';
+  const canonicalDiffers = !!(idx.userCanonical && idx.googleCanonical && idx.userCanonical !== idx.googleCanonical);
+  const headline = verdict === 'good' ? 'This page is on Google.'
+    : verdict === 'warn' ? 'This page is not indexed.' : verdict === 'bad' ? 'This page has a problem that keeps it off Google.' : 'Google returned no verdict for this page.';
+  const step = (tone, title, detail) => `<li class="is-${tone}"><i aria-hidden="true">${TONE_MARK[tone]}</i><b>${escapeHtml(title)}</b><span>${escapeHtml(detail)}</span></li>`;
+  const found = sitemaps.length + referring.length;
+  const fact = (label, html) => `<div><dt>${escapeHtml(label)}</dt><dd>${html}</dd></div>`;
+  const fold = (title, badgeText, body, open=false) => `<details class="rk-card rk-fold" ${open ? 'open' : ''}><summary><h4>${escapeHtml(title)}</h4><span>${escapeHtml(badgeText)}</span></summary><div>${body}</div></details>`;
+  renderHtml('indexResult', `<div class="rk">
+    <div class="rk-head">
+      <p class="rk-insight is-${verdict === 'warn' ? 'neutral' : verdict}">${escapeHtml(headline)}</p>
+      <p class="rk-context">${escapeHtml(idx.coverageState || 'Coverage state not returned')}${inspection.inspectionResultLink ? ` · <a class="rk-link" href="${escapeHtml(inspection.inspectionResultLink)}" target="_blank" rel="noopener">Open in Search Console ↗</a>` : ''}</p>
     </div>
-  `);
-
-  cards.push(`
-    <div class="card">
-      <div class="summary-card__header">
-        <div>
-          <h4>Discovery</h4>
-          <p>Known sources.</p>
-        </div>
-        <span class="badge">${(sitemaps.length + referringUrls.length).toLocaleString()} sources</span>
-      </div>
-      <div class="inspection-grid">
-        <div>
-          <h5>Sitemaps</h5>
-          ${renderValueList(sitemaps, 'No sitemaps found.')}
-        </div>
-        <div>
-          <h5>Referring pages</h5>
-          ${renderValueList(referringUrls, 'No referring pages.')}
-        </div>
-      </div>
-    </div>
-  `);
-
-  cards.push(`
-    <div class="card">
-      <div class="summary-card__header">
-        <div>
-          <h4>Crawl</h4>
-          <p>Fetch and crawl.</p>
-        </div>
-        ${inspectionBadge(idx.pageFetchState || 'PAGE_FETCH_STATE_UNSPECIFIED')}
-      </div>
-      ${kv('Last crawl', formatInspectionDate(idx.lastCrawlTime))}
-      ${kv('Crawled as', escapeHtml(humanizeInspectionValue(idx.crawledAs || 'CRAWLING_USER_AGENT_UNSPECIFIED')))}
-      ${kv('Crawl allowed?', escapeHtml(humanizeInspectionValue(idx.robotsTxtState || 'ROBOTS_TXT_STATE_UNSPECIFIED')))}
-      ${kv('Page fetch', escapeHtml(humanizeInspectionValue(idx.pageFetchState || 'PAGE_FETCH_STATE_UNSPECIFIED')))}
-      ${kv('Indexing allowed?', escapeHtml(humanizeInspectionValue(idx.indexingState || 'INDEXING_STATE_UNSPECIFIED')))}
-      ${kv('Coverage state', escapeHtml(idx.coverageState || '—'))}
-    </div>
-  `);
-
-  cards.push(`
-    <div class="card">
-      <div class="summary-card__header">
-        <div>
-          <h4>Indexing</h4>
-          <p>Canonical and index state.</p>
-        </div>
-        ${inspectionBadge(idx.indexingState || 'INDEXING_STATE_UNSPECIFIED')}
-      </div>
-      ${kv('User-declared canonical', idx.userCanonical ? renderMaybeLink(idx.userCanonical) : '—')}
-      ${kv('Google-selected canonical', idx.googleCanonical ? renderMaybeLink(idx.googleCanonical) : '—')}
-      ${kv('Inspection verdict', escapeHtml(humanizeInspectionValue(idx.verdict || 'VERDICT_UNSPECIFIED')))}
-      ${kv('Indexing state', escapeHtml(humanizeInspectionValue(idx.indexingState || 'INDEXING_STATE_UNSPECIFIED')))}
-    </div>
-  `);
-
-  cards.push(`
-    <div class="card">
-      <div class="summary-card__header">
-        <div>
-          <h4>Rich results</h4>
-          <p>Detected items.</p>
-        </div>
-        ${inspectionBadge(rich.verdict || 'VERDICT_UNSPECIFIED')}
-      </div>
-      ${renderRichResultGroups(richGroups)}
-    </div>
-  `);
-
-  if (mobile) {
-    cards.push(`
-      <div class="card">
-        <div class="summary-card__header">
-          <div>
-            <h4>Mobile usability</h4>
-            <p>Returned by Search Console.</p>
-          </div>
-          ${inspectionBadge(mobile.verdict || 'VERDICT_UNSPECIFIED')}
-        </div>
-        ${renderIssueList(mobileIssues, 'No mobile usability issues were returned for this page.')}
-      </div>
-    `);
-  }
-
-  if (livePage) {
-    const robotsState = livePage.robotsMeta ? livePage.robotsMeta : 'None';
-    cards.push(`
-      <div class="card">
-        <div class="summary-card__header">
-          <div>
-            <h4>Live page supplement</h4>
-            <p>Current tab only.</p>
-          </div>
-          ${badge(livePage.protocol === 'https:' ? 'HTTPS' : 'HTTP', livePage.protocol === 'https:' ? 'good' : 'bad')}
-        </div>
-        ${kv('Protocol', escapeHtml((livePage.protocol || '—').replace(':', '').toUpperCase()))}
-        ${kv('Meta robots', escapeHtml(robotsState))}
-        ${kv('Canonical tag', livePage.canonical ? renderMaybeLink(livePage.canonical) : 'None')}
-        ${kv('Canonical cross-domain?', escapeHtml(livePage.canonicalCrossDomain ? 'Yes' : 'No'))}
-        ${kv('Language', escapeHtml(livePage.language || 'Missing'))}
-      </div>
-    `);
-  }
-
-  renderHtml('indexResult', cards.join(''));
+    <ol class="rk-steps" aria-label="From discovery to search results">
+      ${step(found ? 'good' : 'idle', 'Found', found ? `${sitemaps.length} sitemap${sitemaps.length === 1 ? '' : 's'}, ${referring.length} linking page${referring.length === 1 ? '' : 's'}` : 'No known source')}
+      ${step(allow, 'Allowed', allow === 'bad' ? (inspectionTone(idx.robotsTxtState) === 'bad' ? 'Blocked by robots.txt' : human(idx.indexingState)) : allow === 'good' ? 'Crawling and indexing' : 'Unknown')}
+      ${step(fetched === 'idle' ? crawled : fetched, 'Crawled', idx.lastCrawlTime ? new Date(idx.lastCrawlTime).toLocaleDateString(undefined, { day:'numeric', month:'short', year:'numeric' }) : human(idx.pageFetchState))}
+      ${step(verdict, 'Indexed', verdict === 'good' ? 'Yes' : verdict === 'idle' ? 'Unknown' : 'No')}
+      ${step(items ? inspectionTone(rich.verdict) : 'idle', 'Rich results', items ? `${items} item${items === 1 ? '' : 's'}` : 'None found')}
+    </ol>
+    <section class="rk-card">
+      <div class="rk-card__head"><h4>Which URL Google shows</h4></div>
+      ${canonicalDiffers ? '<p class="rk-callout is-warn">Google chose a different canonical URL from the one this page declares.</p>' : ''}
+      <dl class="rk-facts">
+        ${fact('Declared by the page', idx.userCanonical ? renderMaybeLink(idx.userCanonical) : 'None')}
+        ${fact('Chosen by Google', idx.googleCanonical ? renderMaybeLink(idx.googleCanonical) : 'Not returned')}
+        ${fact('Crawled as', escapeHtml(human(idx.crawledAs)))}
+        ${fact('Page fetch', escapeHtml(human(idx.pageFetchState)))}
+      </dl>
+    </section>
+    ${fold('How Google found it', `${found} source${found === 1 ? '' : 's'}`, `<h5>Sitemaps</h5>${renderValueList(sitemaps, 'No sitemaps found.')}<h5>Linking pages</h5>${renderValueList(referring, 'No linking pages returned.')}`)}
+    ${groups.length ? fold('Rich results', human(rich.verdict), renderRichResultGroups(groups), inspectionTone(rich.verdict) === 'bad') : ''}
+    ${mobile ? fold('Mobile usability', human(mobile.verdict), renderIssueList(Array.isArray(mobile.issues) ? mobile.issues : [], 'No mobile issues were returned.')) : ''}
+    ${live ? fold('The live page now', live.protocol === 'https:' ? 'HTTPS' : 'Not HTTPS', `<dl class="rk-facts">
+      ${fact('Meta robots', escapeHtml(live.robotsMeta || 'None'))}
+      ${fact('Canonical tag', live.canonical ? renderMaybeLink(live.canonical) : 'None')}
+      ${fact('Canonical on another domain', live.canonicalCrossDomain ? 'Yes' : 'No')}
+      ${fact('Language', escapeHtml(live.language || 'Missing'))}</dl>`, /noindex/i.test(live.robotsMeta || '')) : ''}
+  </div>`);
 }
 
 
@@ -3587,35 +3421,6 @@ function gscSummaryRow(report){
 }
 function gscBreakdownLabel(dimension){
   return dimension === 'page' ? 'Page' : 'Query';
-}
-function computeMovers(currRows, prevRows, { keyFn, valueFn, limit=5, metaFn=null, suffix='' } = {}){
-  const prevMap = new Map();
-  (prevRows || []).forEach(row => {
-    const key = keyFn(row);
-    if (key == null) return;
-    prevMap.set(String(key), Number(valueFn(row) || 0));
-  });
-  const movers = (currRows || []).map(row => {
-    const key = String(keyFn(row) ?? '');
-    const value = Number(valueFn(row) || 0);
-    const prev = prevMap.has(key) ? prevMap.get(key) : 0;
-    const delta = value - prev;
-    prevMap.delete(key);
-    return { key, value, prev, delta, row };
-  });
-  prevMap.forEach((prev, key) => {
-    movers.push({ key, value: 0, prev, delta: -prev, row: null });
-  });
-  return movers
-    .filter(item => Math.abs(item.delta) >= 1)
-    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
-    .slice(0, limit)
-    .map(item => ({
-      label: item.key || '—',
-      meta: metaFn ? metaFn(item) : '',
-      delta: `${item.delta > 0 ? '+' : '−'}${formatMetricValue(Math.abs(item.delta))}${suffix ? ` ${suffix}` : ''}`,
-      cls: item.delta > 0 ? 'up' : 'down'
-    }));
 }
 function buildOnPageChecks(d){
   const checks = [];
@@ -3723,48 +3528,83 @@ function buildOnPageChecks(d){
 
   return checks;
 }
+const ONPAGE = { checks:[], show:'' };
+const AUDIT_PARTS = [
+  { key:'error', label:'Errors', colour:'#dc3c3d', mark:'×' },
+  { key:'warning', label:'Warnings', colour:'#fbb315', ink:'#2b1d00', mark:'!' },
+  { key:'info', label:'Notes', colour:'#7d8f85', mark:'i' },
+  { key:'pass', label:'Passed', colour:'#1fae5c', mark:'✓' }
+];
 function renderOnPage(d){
-  const checks = buildOnPageChecks(d);
-  const totals = summarizeAuditChecks(checks);
-  const groups = checks.reduce((acc, check) => {
-    if (!acc[check.section]) acc[check.section] = [];
-    acc[check.section].push(check);
-    return acc;
-  }, {});
-  let hostLabel = 'Active page';
-  try{ hostLabel = new URL(d.url || 'https://example.com').hostname.replace(/^www\./,'') || 'Active page'; }catch{}
-
+  ONPAGE.checks = buildOnPageChecks(d);
+  ONPAGE.show = '';
+  ONPAGE.url = d.url || '';
   const host = $('onPageResult');
   if (!host) return;
-  const fragment = document.createDocumentFragment();
-  const summary = uiNode('div', 'card summary-card');
-  const summaryHead = uiNode('div', 'summary-card__header');
-  const summaryCopy = uiNode('div');
-  summaryCopy.append(uiNode('h4', '', 'On-page audit'), uiNode('p', '', 'Active page.'));
-  summaryHead.append(summaryCopy, uiNode('span', 'badge', hostLabel));
-  const strip = uiNode('div', 'metric-strip');
-  [['Pass', totals.pass], ['Warning', totals.warning], ['Error', totals.error], ['Info', totals.info]].forEach(([label, value]) => {
-    const tile = uiNode('div', 'metric-tile');
-    tile.append(uiNode('span', '', label), uiNode('strong', '', Number(value || 0).toLocaleString()));
-    strip.append(tile);
-  });
-  summary.append(summaryHead, strip);
-  fragment.append(summary);
-
-  Object.entries(groups).forEach(([section, items]) => {
-    const group = uiNode('div', 'card audit-group');
-    const head = uiNode('div', 'summary-card__header');
-    const copy = uiNode('div');
-    copy.append(uiNode('h4', '', section), uiNode('p', '', `${items.length} check${items.length === 1 ? '' : 's'}.`));
-    head.append(copy, uiNode('span', 'badge', items.length));
-    const body = uiNode('div', 'audit-group__body');
-    items.forEach(check => body.append(createAuditCheckNode(check)));
-    group.append(head, body);
-    fragment.append(group);
-  });
-
-  host.replaceChildren(fragment);
+  host.innerHTML = '<div id="onPageSummary"></div><div id="onPageChecks" class="rk"></div>';
+  drawOnPage();
   animateIn(host);
+}
+function drawOnPage(){
+  const checks = ONPAGE.checks;
+  const totals = summarizeAuditChecks(checks);
+  const judged = totals.pass + totals.warning + totals.error;
+  let place = 'Active page';
+  try{ const url = new URL(ONPAGE.url); place = `${url.host.replace(/^www\./, '')}${url.pathname}`; }catch{}
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  KIT.render($('onPageSummary'), {
+    id:'onpage', context:`${place} · ${plural(checks.length, 'check')}`,
+    insight: totals.error ? { tone:'bad', text:`${plural(totals.error, 'error')} to fix first${totals.warning ? `, then ${plural(totals.warning, 'warning')}` : ''}.` }
+      : totals.warning ? { tone:'neutral', text:`No errors. ${plural(totals.warning, 'warning')} could be improved.` }
+        : { tone:'good', text:'Every check passed.' },
+    split: {
+      title: `${judged ? Math.round(totals.pass / judged * 100) : 0}% of checks passed`, note:'Select a group to see only those checks.', facet:ONPAGE.show,
+      pick: key => { ONPAGE.show = ONPAGE.show === key ? '' : key; drawOnPage(); },
+      parts: AUDIT_PARTS.map(part => ({ key:part.key, label:part.label, colour:part.colour, ink:part.ink, value:totals[part.key] || 0 }))
+    }
+  });
+  const rank = Object.fromEntries(AUDIT_PARTS.map((part, index) => [part.key, index]));
+  const sections = new Map();
+  checks.filter(check => !ONPAGE.show || check.status === ONPAGE.show).forEach(check => {
+    if (!sections.has(check.section)) sections.set(check.section, []);
+    sections.get(check.section).push(check);
+  });
+  // Sections with the worst findings come first, and so do checks inside them.
+  const worst = list => Math.min(...list.map(check => rank[check.status] ?? 3));
+  $('onPageChecks').replaceChildren(...Array.from(sections).sort((a, b) => worst(a[1]) - worst(b[1])).map(([title, list]) => {
+    const card = uiNode('section', 'rk-card');
+    const head = uiNode('div', 'rk-card__head');
+    head.append(uiNode('h4', '', title), uiNode('span', 'rk-note', plural(list.length, 'check')));
+    card.append(head, ...list.slice().sort((a, b) => (rank[a.status] ?? 3) - (rank[b.status] ?? 3)).map(auditRow));
+    return card;
+  }));
+}
+function auditRow(check){
+  const part = AUDIT_PARTS.find(item => item.key === check.status) || AUDIT_PARTS[2];
+  const details = (Array.isArray(check.details) ? check.details : [check.details]).filter(Boolean);
+  const tips = (check.tips || []).filter(Boolean);
+  const more = !!(check.value || details.length || tips.length);
+  const row = uiNode(more ? 'details' : 'div', `rk-check is-${part.key}`);
+  const head = uiNode(more ? 'summary' : 'div', 'rk-check__head');
+  const mark = uiNode('i', '', part.mark);
+  mark.setAttribute('aria-hidden', 'true');
+  const copy = uiNode('span', 'rk-check__copy');
+  copy.append(uiNode('b', '', check.label), uiNode('span', '', check.summary));
+  head.append(mark, copy, uiNode('span', 'rk-sr', auditStatusLabel(check.status)));
+  row.append(head);
+  if (!more) return row;
+  const body = uiNode('div', 'rk-check__body');
+  if (check.value) body.append(uiNode('p', 'rk-check__value', check.value));
+  const list = (title, entries) => {
+    if (!entries.length) return;
+    const ul = uiNode('ul');
+    entries.forEach(entry => ul.append(uiNode('li', '', entry)));
+    body.append(uiNode('h5', '', title), ul);
+  };
+  list('Found', details);
+  list('What to do', tips);
+  row.append(body);
+  return row;
 }
 
 
@@ -3936,9 +3776,14 @@ function renderStructuredPreview(item){
   `;
 }
 function renderStructuredItemCard(item){
+  const title = String(pickStructuredTitle(item));
+  const types = (item.types || []).slice(0, 4);
+  const summary = item.summary && item.summary !== title && item.summary !== item.description ? item.summary : '';
+  // A preview without a picture, questions or a path would only repeat the fields.
+  const preview = item.image || item.path || (item.questions || []).length ? renderStructuredPreview(item) : '';
   const fieldRows = [
-    structuredField('Name', item.name || ''),
-    structuredField('Headline', item.headline || ''),
+    structuredField('Name', item.name && item.name !== title ? item.name : ''),
+    structuredField('Headline', item.headline && item.headline !== title ? item.headline : ''),
     structuredField('Description', item.description || ''),
     structuredField('URL', item.url ? formatMaybeLink(item.url) : '', { trustedHtml:true }),
     structuredField('Author', item.author || ''),
@@ -3957,16 +3802,12 @@ function renderStructuredItemCard(item){
     <article class="card sd-card">
       <div class="sd-card__head">
         <div>
-          <div class="sd-badges">
-            <span class="badge">${escapeHtml(item.sourceLabel || item.source || 'Structured data')}</span>
-            ${(item.types || []).slice(0, 4).map(type => `<span class="badge badge--type">${escapeHtml(type)}</span>`).join('')}
-          </div>
-          <h4>${escapeHtml(pickStructuredTitle(item))}</h4>
-          <p>${escapeHtml(item.summary || 'Parsed from markup.')}</p>
+          <h4>${escapeHtml(title)}</h4>
+          <p>${escapeHtml([item.sourceLabel || item.source || 'Structured data', summary].filter(Boolean).join(' · '))}</p>
         </div>
-        <span class="badge">${escapeHtml(item.typeLabel || 'Item')}</span>
+        <div class="sd-badges">${(types.length ? types : [item.typeLabel || 'Item']).map(type => `<span class="badge badge--type">${escapeHtml(type)}</span>`).join('')}</div>
       </div>
-      ${renderStructuredPreview(item)}
+      ${preview}
       ${fieldRows ? `<div class="sd-detail-grid">${fieldRows}</div>` : ''}
     </article>
   `;
@@ -3974,43 +3815,31 @@ function renderStructuredItemCard(item){
 function renderStructuredData(data){
   const items = Array.isArray(data?.items) ? data.items : [];
   const counts = data?.counts || {};
-  let hostLabel = 'Active page';
-  try{ hostLabel = new URL(data?.url || 'https://example.com').hostname.replace(/^www\./,'') || 'Active page'; }catch{}
-  const cards = [`
-    <div class="card summary-card">
-      <div class="summary-card__header">
-        <div>
-          <h4>Summary</h4>
-          <p>Active page.</p>
-        </div>
-        <span class="badge">${escapeHtml(hostLabel)}</span>
-      </div>
-      <div class="metric-strip">
-        <div class="metric-tile"><span>Total items</span><strong>${items.length.toLocaleString()}</strong></div>
-        <div class="metric-tile"><span>JSON-LD</span><strong>${Number(counts.jsonld || 0).toLocaleString()}</strong></div>
-        <div class="metric-tile"><span>Microdata</span><strong>${Number(counts.microdata || 0).toLocaleString()}</strong></div>
-        <div class="metric-tile"><span>RDFa</span><strong>${Number(counts.rdfa || 0).toLocaleString()}</strong></div>
-      </div>
-      <div class="sd-actions">
-        <button id="openSchemaValidatorResult" class="btn-top">Schema Validator</button>
-        <button id="openRichResultsResult" class="btn-top">Rich Results</button>
-      </div>
-      ${data?.errors?.length ? `<div class="sd-warning">Some items could not be parsed cleanly (${data.errors.length} issue${data.errors.length === 1 ? '' : 's'}).</div>` : ''}
+  let place = 'Active page';
+  try{ const url = new URL(data?.url); place = `${url.host.replace(/^www\./, '')}${url.pathname}`; }catch{}
+  const formats = [['jsonld', 'JSON-LD'], ['microdata', 'Microdata'], ['rdfa', 'RDFa']].filter(([key]) => Number(counts[key]));
+  const types = new Map();
+  items.forEach(item => (item.types?.length ? item.types : ['Thing']).forEach(type => types.set(type, (types.get(type) || 0) + 1)));
+  const chosen = { type:'' };
+  const cards = () => items.filter(item => !chosen.type || (item.types?.length ? item.types : ['Thing']).includes(chosen.type)).map(renderStructuredItemCard).join('');
+  renderHtml('structuredDataResult', `<div class="rk">
+    <div class="rk-head">
+      <p class="rk-insight is-${items.length ? 'neutral' : 'warn'}">${items.length
+        ? `${items.length} item${items.length === 1 ? '' : 's'} of ${types.size} type${types.size === 1 ? '' : 's'} found on this page.`
+        : 'This page has no structured data.'}</p>
+      <p class="rk-context">${escapeHtml([place, ...formats.map(([key, label]) => `${label} ${counts[key]}`)].join(' · '))}</p>
     </div>
-  `];
-  if (!items.length){
-    cards.push(`
-      <div class="card">
-        <h4>No structured data</h4>
-        <p>No JSON-LD, Microdata, or RDFa found.</p>
-      </div>
-    `);
-  } else {
-    cards.push(...items.map(renderStructuredItemCard));
-  }
-  renderHtml('structuredDataResult', cards.join(''));
-  on('openSchemaValidatorResult', 'click', ()=>openSchemaValidator(data?.url || ''));
-  on('openRichResultsResult', 'click', ()=>openRichResultsTest(data?.url || ''));
+    ${data?.errors?.length ? `<p class="rk-callout is-warn">${data.errors.length} block${data.errors.length === 1 ? '' : 's'} could not be read. Check the markup in the validator.</p>` : ''}
+    ${types.size > 1 ? `<div class="rk-chips" role="group" aria-label="Show type"><button type="button" data-sd-type="" class="is-on" aria-pressed="true">All <small>${items.length}</small></button>${Array.from(types).sort((a, b) => b[1] - a[1]).map(([type, n]) => `<button type="button" data-sd-type="${escapeHtml(type)}" aria-pressed="false">${escapeHtml(type)} <small>${n}</small></button>`).join('')}</div>` : ''}
+    <div id="structuredItems" class="rk-items">${items.length ? cards() : '<div class="rk-card rk-empty"><b>Nothing to preview</b>No JSON-LD, Microdata or RDFa was found. Adding schema can make a page eligible for rich results.</div>'}</div>
+  </div>`);
+  $('structuredDataResult').querySelector('.rk-chips')?.addEventListener('click', event => {
+    const button = event.target.closest('[data-sd-type]');
+    if (!button) return;
+    chosen.type = button.dataset.sdType;
+    button.parentElement.querySelectorAll('button').forEach(item => { const on = item === button; item.classList.toggle('is-on', on); item.setAttribute('aria-pressed', String(on)); });
+    $('structuredItems').innerHTML = cards();
+  });
 }
 function openSchemaValidator(url){
   const safe = normalizeUrl(url || '');
@@ -4298,7 +4127,16 @@ function openGSCInspect(siteUrl, url){
 }
 
 /* ---------- messaging ---------- */
-async function send(msg){ return await chrome.runtime.sendMessage(msg); }
+// Always resolves to a reply. A worker that is restarted mid-request answers with
+// nothing, or rejects, and either used to leave a panel loading for good.
+async function send(msg){
+  let reply = null;
+  try{ reply = await chrome.runtime.sendMessage(msg); }catch(_){ /* handled below */ }
+  if (reply) return reply;
+  return msg?.type === 'gbpWrite'
+    ? { ok:false, code:'no_reply', error:'No confirmation came back. The change may still have been accepted, so check the live profile before trying again.' }
+    : { ok:false, code:'no_reply', retryable:true, error:'The extension did not answer. Try again, or reopen it if this keeps happening.' };
+}
 
 /* ---------- Dates ---------- */
 function toISO(daysAgo){ const d = new Date(Date.now() - daysAgo*86400000); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
@@ -4325,30 +4163,27 @@ async function setAccountLabel(accountOverride=null){
     const r = accountOverride?.account || accountOverride?.provider
       ? accountOverride
       : await send({ type:'getAccount' });
+    // No answer is not the same as signed out, and must not clear the reports.
+    if (r?.code === 'no_reply') throw apiErrorFromResponse(r);
     const idToken = r?.data || null;
     const payload = idToken ? parseIdToken(idToken) : null;
     const account = r?.account || null;
     const email = account?.email || payload?.email || '';
     const provider = account?.provider || r?.provider || (email ? 'chrome' : '');
     const googleIdentity = `${provider}:${email}`;
-    if (DIRECT_MARKETING.googleIdentity && DIRECT_MARKETING.googleIdentity !== googleIdentity){
-      DIRECT_MARKETING.generation++;
-      DIRECT_MARKETING.loaded.ads = false;
-      DIRECT_MARKETING.loading.ads = false;
-      ADS_UI.reset();
-      GBP_UI.reset();
+    const previousIdentity = DIRECT_MARKETING.googleIdentity;
+    DIRECT_MARKETING.googleIdentity = googleIdentity;
+    if (previousIdentity && previousIdentity !== googleIdentity){
+      await resetGoogleUiState();
       if ($('navGbp')?.classList.contains('active') && email) void GBP_UI.load(true);
       if ($('navGoogleAds')?.classList.contains('active') && email) void directMarketingEnsureAccounts('ads', true);
     }
-    DIRECT_MARKETING.googleIdentity = googleIdentity;
     const webAvailable = !!r?.webAvailable;
     const label = $('accountLabel'); if (label) label.textContent = email ? email : '';
     const mini = $('accountMini'); if (mini) mini.textContent = email ? email : '—';
-    const settingsEmail = $('settingsAccountEmail'); if (settingsEmail) settingsEmail.textContent = email || 'Not connected';
+    const settingsEmail = $('settingsAccountEmail'); if (settingsEmail) settingsEmail.textContent = email;
     const settingsHint = $('settingsAccountHint');
-    if (settingsHint) settingsHint.textContent = email
-      ? (provider === 'web' ? 'Search Console and GA4 use this alternate Google account.' : 'Search Console and GA4 use your Chrome profile account.')
-      : 'Connect your Chrome profile account to continue.';
+    if (settingsHint) settingsHint.textContent = email ? '' : 'Connect the account that opens your Search Console, Analytics and Ads.';
     const authMode = $('googleAuthMode');
     if (authMode){
       authMode.textContent = provider === 'web' ? 'Alternate account' : 'Chrome account';
@@ -4361,11 +4196,12 @@ async function setAccountLabel(accountOverride=null){
     const switchButton = $('switchGoogle');
     if (switchButton){
       switchButton.hidden = !email || !webAvailable;
-      switchButton.textContent = provider === 'web' ? 'Choose another account' : 'Use another account';
+      switchButton.textContent = 'Add account';
     }
     const chromeButton = $('useChromeGoogle');
     if (chromeButton) chromeButton.hidden = !email || provider !== 'web';
-    const logoutButton = $('logoutSettings'); if (logoutButton) logoutButton.hidden = !email;
+    ['logoutSettings', 'settingsRefreshSites'].forEach(id => { if ($(id)) $(id).hidden = !email; });
+    renderSettingsSummary();
     await updateGoogleSwitchTip({ email, provider, webAvailable });
     return email;
   }catch(e){
@@ -4376,7 +4212,8 @@ async function setAccountLabel(accountOverride=null){
     const chromeButton = $('useChromeGoogle'); if (chromeButton) chromeButton.hidden = true;
     $('googleAuthMode')?.classList.add('hidden');
     $('googleSwitchTip')?.classList.add('hidden');
-    const logoutButton = $('logoutSettings'); if (logoutButton) logoutButton.hidden = true;
+    ['logoutSettings', 'settingsRefreshSites'].forEach(id => { if ($(id)) $(id).hidden = true; });
+    renderSettingsSummary();
     console.warn(e);
     return '';
   }
@@ -4401,7 +4238,8 @@ async function resetGoogleUiState({ clearSelections=false } = {}){
   ADS_UI.reset();
   GBP_UI.reset();
   state.ui.sitesCache = null;
-  PERF.data = null;
+  clearGoogleReports();
+  if ($('merchantAccount')) $('merchantAccount').innerHTML = '<option value="">Load accessible accounts</option>';
   setSites([]);
   GA.props = null;
   GA.keyEventsByProperty = {};
@@ -4417,6 +4255,7 @@ async function resetGoogleUiState({ clearSelections=false } = {}){
   gaRenderReportCacheNote();
   setCacheNote('sitesCacheStatus', null);
   setCacheNote('perfCacheStatus', null);
+  try{ blendRenderSelectors(); }catch(_){}
 }
 
 // The action popup is destroyed the moment the Google account chooser takes
@@ -4432,9 +4271,9 @@ async function consumeGoogleAuthEvent({ announce = true } = {}){
   // Anything older than a few minutes is stale; do not surprise the user with it.
   if (Date.now() - Number(event.at || 0) > 5 * 60 * 1000) return;
   if (event.ok){
-    if (event.email) clearResult(`Switched to ${event.email}.`);
+    if (event.email) notify(`Switched to ${event.email}.`);
   }else if (event.error && !/cancelled/i.test(event.error)){
-    clearResult('❌ ' + event.error);
+    notify(event.error, { error:true });
   }
 }
 
@@ -4456,7 +4295,8 @@ async function runGoogleAccountChoice(messageType, buttonId){
     await renderAccountSwitcher();
     await loadSites({ forceRefresh:true });
     await loadGaPropsOnce({ forceRefresh:true }).catch(()=>{});
-    clearResult(messageType === 'switchGoogleAccount'
+    blendRenderSelectors();
+    notify(messageType === 'switchGoogleAccount'
       ? 'Alternate Google account connected.'
       : messageType === 'useChromeGoogleAccount' ? 'Switched back to the Chrome account.' : 'Chrome account connected.');
   }catch(e){
@@ -4464,7 +4304,7 @@ async function runGoogleAccountChoice(messageType, buttonId){
     await resetGoogleUiState({ clearSelections:true });
     await setAccountLabel();
     await renderAccountSwitcher();
-    clearResult('❌ ' + (e?.message || String(e)));
+    notify(e?.message || String(e), { error:true });
   }finally{
     button.disabled = false;
     button.textContent = originalText;
@@ -4486,8 +4326,14 @@ const navMap = {
   navSettings:  "panelSettings"
 };
 
-function mountNav(){
+// Opens on the tab that was open last in this browser session. Returns the step
+// that loads that tab, to be run once every tab has been set up.
+function mountNav(savedNav){
+  // Runs when a tab is clicked, and for the tab the popup reopens on.
   const activationMap = {
+    navAnalytics: () => { void gaOpenPanel(); },
+    navCallRail: () => { void crEnsureInit(); },
+    navSettings: () => { void crEnsureInit(); },
     navGbp: () => { void GBP_UI.load(); },
     navBlend: () => { void blendEnsureSources(); },
     navGoogleAds: () => { void directMarketingEnsureAccounts('ads'); },
@@ -4519,20 +4365,25 @@ function mountNav(){
       btn.setAttribute('aria-current', 'page');
     }
     setPanelContext(navId);
+    qsa('.ws-pop[open]').forEach(pop => { pop.open = false; });
   };
   Object.keys(navMap).forEach(nid => {
     const b=$(nid);
     if(!b) return;
+    b.addEventListener('animationend', () => b.classList.remove('is-picked'));
     b.addEventListener('click', ()=>{
+      b.classList.remove('is-picked');
+      void b.offsetWidth;
+      b.classList.add('is-picked');
       show(nid);
+      void sessionSet(SESSION_KEYS.nav, nid);
       setSidebarCollapsed(true, shouldPersistSidebarState());
       activationMap[nid]?.();
     });
   });
-  // Blended report is the landing panel; its pickers are initialised the same
-  // way a click would, so the columns are not empty on first paint.
-  show('navBlend');
-  activationMap.navBlend?.();
+  const landing = Object.hasOwn(navMap, savedNav || '') ? savedNav : 'navBlend';
+  show(landing);
+  return () => activationMap[landing]?.();
 }
 
 
@@ -4549,8 +4400,8 @@ function crSetStatus(msg, isError=false){
   const text = String(msg || '');
   const live = $('crPanelStatus');
   if (live) live.textContent = text;
-  const settings = $('crStatus');
-  if (settings) settings.textContent = text;
+  CR.statusText = text;
+  renderCallrailSetting();
   if (isError && text) renderHtml('crResult', statusCard('❌ ' + text));
 }
 function crRenderListCacheNote(){
@@ -4560,7 +4411,7 @@ function crRenderListCacheNote(){
 }
 function crRenderReportCacheNote(){
   setCacheNote('crReportCacheStatus', CR.reportCache, {
-    network:'CallRail refreshed', cached:'Cached CallRail report', stale:'Stale CallRail report'
+    network:'CallRail refreshed', cached:'Cached CallRail report', mixed:'CallRail updated', stale:'CallRail could not be reached. Showing the last report'
   });
 }
 function crComputeDates(range){
@@ -4598,7 +4449,6 @@ const CR_GROUPS = [
 const CR = {
   inited: false,
   loading: false,
-  tab: 'overview',
   data: null,
   compare: true,
   lastRows: [],
@@ -4611,10 +4461,8 @@ const CR = {
   filters: {
     group: 'source',
     sources: null,
-    search: '',
-    sort: { col:'total_calls', dir:-1 },
-    callSort: { col:'start_time', dir:-1 },
-    rows: 15
+    callSearch: '',
+    outcome: ''
   }
 };
 
@@ -4651,32 +4499,23 @@ function crRenderFilterCount(){
   const el = $('crFilterCount');
   if (!el) return;
   const { active } = crActiveFilters();
-  el.textContent = active.length ? `${active.length} active · ${active.join(', ')}` : 'None active';
+  el.textContent = active.length || '';
+  el.title = active.join(', ');
 }
 function crRenderConnection(){
   const host = $('crConnection');
   if (!host) return;
-  const accountId = $('crAccount')?.value || '';
-  const accountName = accountId ? ($('crAccount')?.selectedOptions?.[0]?.textContent || accountId) : '';
-  const companyName = $('crCompany')?.value
-    ? ($('crCompany')?.selectedOptions?.[0]?.textContent || '')
-    : 'All companies';
-  const connected = !!accountId;
-  host.innerHTML = `
-    <div class="cr-conn ${connected ? 'is-on' : 'is-off'}">
-      <span class="cr-conn__dot" aria-hidden="true"></span>
-      <span class="cr-conn__text">
-        <b>${connected ? 'CallRail connected' : 'CallRail not connected'}</b>
-        <span>${connected ? escapeHtml(`${accountName} · ${companyName}`) : 'Add your API key in Settings, then pick an account.'}</span>
-      </span>
-      ${connected ? '' : '<button class="blend-conn__fix" type="button" data-cr-nav="navSettings">Open Settings</button>'}
-    </div>
-  `;
+  host.innerHTML = $('crAccount')?.value
+    ? '<i class="ws-dot is-on" aria-hidden="true"></i>Connected'
+    : '<i class="ws-dot" aria-hidden="true"></i>Not connected · <button type="button" class="ws-link" data-cr-nav="navSettings">Open Settings</button>';
 }
 
 /* ---------- fetch ---------- */
-async function crLoadSummary({ forceRefresh=false } = {}){
-  if (CR.loading) return;
+const crLoadSummary = latestOnly(
+  () => controlSignature(['crAccount','crCompany','crRange','crStart','crEnd','crCompare','crDevice','crLeadStatus','crFirstTime','crMinDur','crMaxDur'], CR.filters.group),
+  crLoadSummaryNow
+);
+async function crLoadSummaryNow({ forceRefresh=false } = {}){
   const accountId = $('crAccount')?.value || '';
   crRenderConnection();
   if (!accountId){
@@ -4694,8 +4533,13 @@ async function crLoadSummary({ forceRefresh=false } = {}){
   const companyName = $('crCompany')?.selectedOptions?.[0]?.textContent || '';
   const filters = crActiveFilters();
   const group = CR.filters.group;
+  const epoch = REPORT_EPOCH;
+  const settings = RUN_SETTINGS.crLoad();
 
-  await crSetStored({
+  CR.loading = true;
+  setReportBusy(['crLoad', 'crRefreshData'], true);
+  renderReportLoading('crResult', forceRefresh ? 'Refreshing CallRail…' : 'Loading CallRail…');
+  void crSetStored({
     callrailAccountNumericId: accountId,
     callrailCompanyId: companyId,
     callrailRange: $('crRange')?.value || '28',
@@ -4709,8 +4553,6 @@ async function crLoadSummary({ forceRefresh=false } = {}){
     callrailMaxDur: filters.max
   }).catch(()=>{});
 
-  CR.loading = true;
-  renderReportLoading('crResult', forceRefresh ? 'Refreshing CallRail…' : 'Loading CallRail…');
   const base = {
     type:'callrailCallSummary', accountId, companyId, companyName,
     device: filters.device, lead_status: filters.lead,
@@ -4727,6 +4569,7 @@ async function crLoadSummary({ forceRefresh=false } = {}){
       job(prev && Object.assign({}, base, { start_date:prev.start, end_date:prev.end, group_by:'date', include_voicemails:false }))
     ]);
 
+    if (epoch !== REPORT_EPOCH) return;
     if (!current?.ok) throw apiErrorFromResponse(current, 'CallRail request failed.');
 
     const rows = blendCrRows(current);
@@ -4737,31 +4580,35 @@ async function crLoadSummary({ forceRefresh=false } = {}){
     CR.data = {
       range, prevRange: prev, compare, group, companyName, accountId, companyId,
       rows, prevRows,
-      axis: trendRows.map(row => row.key),
-      trend: trendRows.map(row => Number(row.total_calls || 0)),
-      prevTrend: prevTrendRows.map(row => Number(row.total_calls || 0)),
+      daily: trendRows, prevDaily: prevTrendRows,
       trendAvailable: !!trend?.ok && trendRows.length > 1,
       totals: crSummarizeRows(rows),
       prevTotals: prevRows.length ? crSummarizeRows(prevRows) : null
     };
     CR.lastRows = rows;
-    CR.lastMeta = { start: range.start, end: range.end, groupByLabel: group, companyName };
+    CR.lastMeta = { start: range.start, end: range.end, groupBy: group, groupByLabel: group, companyName };
     CR.calls = null;
+    CR.callsLoading = false;
+    CR.callsToken = (CR.callsToken || 0) + 1;
     CR.openCallId = '';
-    renderHtml('crResult', '');
+    const results = [current, previous, trend, prevTrend];
+    renderHtml('crResult', reportNotice(results, 'crRefreshData'));
     crRenderAll();
+    markSettingsShown('crLoad', settings);
     void crPersist();
-    setCacheNote('crReportCacheStatus', { source: forceRefresh ? 'network' : 'mixed', fetchedAt: Date.now() }, {
-      network:'CallRail refreshed', mixed:'CallRail updated'
-    });
+    CR.reportCache = combineCacheMeta(results.map(result => result?.cache));
+    crRenderReportCacheNote();
+    if (KIT.view('cr').tab === 'calls') void crLoadCalls();
   }catch(e){
-    renderApiError('crResult', e, 'crRefreshData');
+    if (epoch === REPORT_EPOCH) renderApiError('crResult', e, 'crRefreshData');
   }finally{
     CR.loading = false;
+    setReportBusy(['crLoad', 'crRefreshData'], false);
   }
 }
 async function crLoadCalls({ forceRefresh=false } = {}){
-  if (!CR.data || CR.callsLoading) return;
+  if (!CR.data) return;
+  const token = CR.callsToken = (CR.callsToken || 0) + 1;
   CR.callsLoading = true;
   crRenderSections();
   const filters = crActiveFilters();
@@ -4776,9 +4623,13 @@ async function crLoadCalls({ forceRefresh=false } = {}){
     source: CR.data.group === 'source' ? single : '',
     device: filters.device,
     lead_status: filters.lead,
+    first_time_callers: filters.first,
+    min_duration: filters.min,
+    max_duration: filters.max,
     limit: 100,
     forceRefresh
   });
+  if (token !== CR.callsToken) return;
   CR.calls = response?.ok
     ? { rows: response.data?.calls || [], total: Number(response.data?.total || 0), error:'' }
     : { rows: [], total: 0, error: response?.error || 'Could not load calls.' };
@@ -4793,6 +4644,8 @@ async function crToggleCall(callId){
     return;
   }
   CR.openCallId = callId;
+  // Opening a call that failed last time is a request to try it again.
+  if (CR.callDetails[callId]?.error) delete CR.callDetails[callId];
   crRenderSections();
   if (CR.callDetails[callId]) return;
   const response = await blendSend({
@@ -4804,219 +4657,64 @@ async function crToggleCall(callId){
   if (CR.openCallId === callId) crRenderSections();
 }
 
+/* ---------- recordings ---------- */
+let CR_PLAYER = null;
+const crWho = call => call.customer_name || call.customer_phone_number || 'Unknown caller';
+const crWhen = call => call.start_time ? String(call.start_time).replace('T', ' ').slice(0, 16) : '—';
+const crRecordingLink = call => /^https:\/\//i.test(call.recording_player || '') ? call.recording_player : '';
+function crPlayLabel(status, who){
+  return status === 'playing' ? `Pause the recording of ${who}` : status === 'loading' ? 'Loading the recording' : `Play the recording of ${who}`;
+}
+function crPlayButton(call, text=''){
+  const id = String(call.id), status = CR_PLAYER?.statusOf(id) || 'idle';
+  return `<button type="button" class="cr-play ${text ? 'has-text' : ''} is-${status}" data-cr-play="${escapeHtml(id)}" data-who="${escapeHtml(crWho(call))}" aria-label="${escapeHtml(crPlayLabel(status, crWho(call)))}">${playerIcon(status === 'playing' ? 'pause' : 'play')}${text ? `<span>${status === 'playing' ? 'Pause' : text}</span>` : ''}</button>`;
+}
+// Restyles the buttons in place, so starting a call does not redraw the list.
+function crSyncPlayButtons(){
+  document.querySelectorAll('[data-cr-play]').forEach(button => {
+    const status = CR_PLAYER.statusOf(button.dataset.crPlay), playing = status === 'playing';
+    button.className = `cr-play ${button.classList.contains('has-text') ? 'has-text' : ''} is-${status}`;
+    button.setAttribute('aria-label', crPlayLabel(status, button.dataset.who));
+    button.querySelector('svg').outerHTML = playerIcon(playing ? 'pause' : 'play');
+    const text = button.querySelector('span');
+    if (text) text.textContent = playing ? 'Pause' : 'Play recording';
+  });
+}
+function crPlayCall(callId){
+  const call = CR.calls?.rows.find(row => String(row.id) === callId);
+  if (!call || !CR.data) return;
+  void CR_PLAYER.toggle({
+    id: callId, accountId: CR.data.accountId, title: crWho(call), link: crRecordingLink(call),
+    detail: [crWhen(call), call.source || call.source_name].filter(Boolean).join(' · '),
+    seconds: Number(call.recording_duration || call.duration) || 0
+  });
+}
+function mountCallPlayer(){
+  const host = $('callPlayer');
+  if (!host || CR_PLAYER) return;
+  CR_PLAYER = createCallPlayer({
+    host, escape: escapeHtml, onChange: crSyncPlayButtons,
+    // No answer means the page that plays recordings is not open.
+    send: command => chrome.runtime.sendMessage({ target:'call-audio', ...command }).catch(() => null),
+    open: async () => {
+      const response = await send({ type:'callAudioOpen' });
+      if (!response?.ok) throw new Error(response?.error);
+    }
+  });
+  chrome.runtime.onMessage.addListener(msg => { if (msg?.type === 'callAudioState') CR_PLAYER.receive(msg.state); });
+  void CR_PLAYER.connect();
+}
+
 /* ---------- render ---------- */
-function crRenderKpis(){
-  const model = CR.data;
-  const host = $('crKpis');
-  if (!model || !host) return;
-  const t = model.totals;
-  const p = model.prevTotals;
-  const compare = CR.compare && p;
-  const missedRate = crRate(t.missed_calls, t.total_calls);
-  const firstRate = crRate(t.first_time_callers, t.total_calls);
-  const sourceCount = CR.filters.sources?.size || model.rows.length;
-
-  host.innerHTML = [
-    blendKpiCard({ src:'cr', label:'Total calls', value: formatMetricValue(t.total_calls),
-      delta: compare ? metricDelta(t.total_calls, p.total_calls) : null,
-      sub: `${escapeHtml(formatMetricValue(sourceCount))} ${escapeHtml(model.group.replace('_',' '))}${sourceCount === 1 ? '' : 's'}` }),
-    blendKpiCard({ src:'cr', label:'Missed rate', value: formatMetricValue(missedRate, 'percent', 1),
-      delta: compare ? formatPointDelta(missedRate, crRate(p.missed_calls, p.total_calls), { inverse:true }) : null,
-      sub: `<b>${escapeHtml(formatMetricValue(t.missed_calls))}</b> unanswered` }),
-    blendKpiCard({ src:'cr', label:'First-time rate', value: formatMetricValue(firstRate, 'percent', 1),
-      delta: compare ? formatPointDelta(firstRate, crRate(p.first_time_callers, p.total_calls)) : null,
-      sub: `<b>${escapeHtml(formatMetricValue(t.first_time_callers))}</b> new callers` }),
-    blendKpiCard({ src:'cr', label:'Avg duration', value: t.formatted_average_duration || formatDurationShort(t.average_duration),
-      delta: compare ? metricDelta(t.average_duration, p.average_duration) : null,
-      sub: `${escapeHtml(model.range.start)} → ${escapeHtml(model.range.end)}` })
-  ].join('');
-}
-function crRenderChart(){
-  const model = CR.data;
-  const host = $('crChart');
-  if (!model || !host) return;
-  if (!model.trendAvailable){
-    host.classList.add('hidden');
-    return;
-  }
-  host.classList.remove('hidden');
-  const axis = model.axis;
-  const values = model.trend;
-  const prevValues = CR.compare ? model.prevTrend : [];
-  const W = 700, H = 190, PAD_L = 6, PAD_R = 6, PAD_T = 12, PAD_B = 22;
-  const plotW = W - PAD_L - PAD_R, plotH = H - PAD_T - PAD_B;
-  const max = Math.max(1, ...values, ...prevValues);
-  const x = i => PAD_L + (i * plotW / Math.max(1, values.length - 1));
-  const y = v => PAD_T + plotH * (1 - (v / max));
-  const line = values.map((v,i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(' ');
-  const ghost = prevValues.length > 1
-    ? `<path d="${prevValues.map((v,i) => `${i ? 'L' : 'M'}${x(Math.min(i, values.length-1)).toFixed(1)} ${y(v).toFixed(1)}`).join(' ')}" fill="none" stroke="#f1b84a" stroke-width="1.4" stroke-dasharray="4 4" opacity=".4"></path>`
-    : '';
-  const grid = [0,0.5,1].map(f => `<line x1="${PAD_L}" y1="${PAD_T + plotH*f}" x2="${W-PAD_R}" y2="${PAD_T + plotH*f}" stroke="rgba(255,255,255,.06)"></line>`).join('');
-  const every = Math.max(1, Math.ceil(axis.length / 6));
-  const ticks = axis.map((d,i) => (i % every === 0 || i === axis.length-1)
-    ? `<text x="${x(i).toFixed(1)}" y="${H-6}" fill="rgba(136,168,150,.6)" font-size="10" text-anchor="middle">${escapeHtml(String(d).slice(5))}</text>` : '').join('');
-
-  host.innerHTML = `
-    <div class="blend-chart-head">
-      <div>
-        <div class="blend-chart-title">Calls per day</div>
-        <div class="blend-chart-note">${CR.compare ? 'Dashed line is the previous period. ' : ''}Hover for exact values.</div>
-      </div>
-    </div>
-    <div class="blend-plot" id="crPlot">
-      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Calls per day">
-        ${grid}${ghost}
-        <path d="${line}" fill="none" stroke="#f1b84a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path>
-        ${ticks}
-        <line id="crCursor" x1="0" y1="${PAD_T}" x2="0" y2="${PAD_T+plotH}" stroke="rgba(255,255,255,.25)" opacity="0"></line>
-        <rect class="blend-plot__hit" x="0" y="0" width="${W}" height="${H}" id="crHit"></rect>
-      </svg>
-      <div class="blend-tip hidden" id="crTip"></div>
-    </div>
-  `;
-  const plot = $('crPlot'), hit = $('crHit'), tip = $('crTip'), cursor = $('crCursor');
-  if (!plot || !hit || !tip) return;
-  hit.addEventListener('mousemove', event => {
-    const rect = plot.getBoundingClientRect();
-    if (!rect.width) return;
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    const step = plotW / Math.max(1, values.length - 1);
-    const i = Math.min(values.length-1, Math.max(0, Math.round((ratio*W - PAD_L) / step)));
-    tip.innerHTML = `<div class="blend-tip__date">${escapeHtml(String(axis[i]))}</div>
-      <div class="blend-tip__row"><span><i style="background:#f1b84a"></i>Calls</span><strong>${escapeHtml(formatMetricValue(values[i]))}</strong></div>`;
-    tip.classList.remove('hidden');
-    const left = PAD_L + i*step;
-    tip.style.left = `${(left / W) * 100}%`;
-    tip.style.top = `${rect.height * 0.62}px`;
-    if (cursor){ cursor.setAttribute('x1', left); cursor.setAttribute('x2', left); cursor.setAttribute('opacity','1'); }
-  });
-  hit.addEventListener('mouseleave', () => {
-    tip.classList.add('hidden');
-    if (cursor) cursor.setAttribute('opacity','0');
-  });
-}
-function crOutcomeSection(model){
-  const t = model.totals;
-  const answered = Math.max(0, Number(t.answered_calls||0) - Number(t.voicemails||0));
-  const parts = [
-    { label:'Answered', value: answered, tone:'ok' },
-    { label:'Missed', value: Number(t.missed_calls||0), tone:'bad' },
-    { label:'Voicemail', value: Number(t.voicemails||0), tone:'warn' }
-  ].filter(p => p.value > 0);
-  if (!parts.length) return '';
-  return blendSectionShell({
-    src:'cr', id:'cr-outcome', title:'CallRail · Call outcome',
-    subtitle:'How the period split', filters:'',
-    body: buildInsightCompositionSection({ type:'composition', title:'', parts })
-  });
-}
-function crSourcesSection(model){
-  const filters = `
-    <select data-cr-filter="group" title="Group calls by">
-      ${CR_GROUPS.map(g => `<option value="${g.key}" ${model.group === g.key ? 'selected' : ''}>${g.label}</option>`).join('')}
-    </select>
-    <input type="search" data-cr-filter="search" placeholder="Filter rows" value="${escapeHtml(CR.filters.search)}" />
-  `;
-  const all = model.rows;
-  if (!all.length){
-    return blendSectionShell({ src:'cr', id:'cr-sources', title:'CallRail · Sources',
-      subtitle:'No calls in this range', filters,
-      body: blendNoData('No calls in this range', 'Try a longer date range, clear the filters, or check the company selection.') });
-  }
-  const selected = CR.filters.sources;
-  const isOn = key => !selected || !selected.size || selected.has(key);
-  const chips = all.slice(0, 14).map(row => `
-    <button type="button" class="blend-chip ${isOn(row.key) ? 'is-on' : ''}" data-cr-source="${escapeHtml(row.key)}">
-      <span>${escapeHtml(row.key || 'Unattributed')}</span>
-      <span class="blend-chip__n">${escapeHtml(formatMetricValue(row.total_calls))}</span>
-    </button>`).join('');
-
-  const prevMap = new Map(model.prevRows.map(row => [row.key, row]));
-  let rows = all.filter(row => isOn(row.key)).map(row => ({
-    key: row.key,
-    total_calls: row.total_calls,
-    answered_calls: row.answered_calls,
-    missed_calls: row.missed_calls,
-    first_time_callers: row.first_time_callers,
-    missedRate: crRate(row.missed_calls, row.total_calls),
-    duration: row.formatted_average_duration || formatDurationShort(row.average_duration),
-    prev: prevMap.get(row.key)?.total_calls ?? null
-  }));
-  const search = CR.filters.search.trim().toLowerCase();
-  if (search) rows = rows.filter(row => String(row.key).toLowerCase().includes(search));
-  rows = blendSortRows(rows, CR.filters.sort);
-  const shown = rows.slice(0, CR.filters.rows);
-  if (!shown.length){
-    return blendSectionShell({ src:'cr', id:'cr-sources', title:'CallRail · Sources',
-      subtitle:'Filtered', filters, body: blendNoData('No rows match', 'Clear the filter or reselect sources.') });
-  }
-  const max = Math.max(1, ...shown.map(r => r.total_calls));
-  const sort = CR.filters.sort;
-  const groupLabel = (CR_GROUPS.find(g => g.key === model.group) || { label:'Source' }).label;
-
-  return blendSectionShell({
-    src:'cr', id:'cr-sources',
-    title:`CallRail · ${groupLabel}`,
-    subtitle:`${formatMetricValue(rows.length)} of ${formatMetricValue(all.length)} rows`,
-    filters,
-    body:`
-      <div class="blend-chiprow">${chips}${all.length > 14 ? `<span class="blend-chip" style="cursor:default">+${all.length - 14} more</span>` : ''}</div>
-      <div class="blend-table-shell">
-        <table class="blend-table">
-          <thead><tr>
-            ${blendHeadCell(groupLabel, 'key', sort, false)}
-            ${blendHeadCell('Calls', 'total_calls', sort)}
-            ${blendHeadCell('Answered', 'answered_calls', sort)}
-            ${blendHeadCell('Missed %', 'missedRate', sort)}
-            ${blendHeadCell('First-time', 'first_time_callers', sort)}
-          </tr></thead>
-          <tbody>
-            <tr class="is-total">
-              <td>Selected</td>
-              <td class="num">${escapeHtml(formatMetricValue(blendSum(rows,'total_calls')))}</td>
-              <td class="num">${escapeHtml(formatMetricValue(blendSum(rows,'answered_calls')))}</td>
-              <td class="num">${blendSum(rows,'total_calls') ? ((blendSum(rows,'missed_calls')/blendSum(rows,'total_calls'))*100).toFixed(0) : '0'}%</td>
-              <td class="num">${escapeHtml(formatMetricValue(blendSum(rows,'first_time_callers')))}</td>
-            </tr>
-            ${shown.map(row => `
-              <tr>
-                <td><span class="blend-name" title="${escapeHtml(row.key)}">${escapeHtml(row.key || 'Unattributed')}</span></td>
-                <td class="num">${escapeHtml(formatMetricValue(row.total_calls))}${CR.compare ? blendDeltaTag(row.total_calls, row.prev) : ''}${blendBar(row.total_calls, max, 'cr')}</td>
-                <td class="num">${escapeHtml(formatMetricValue(row.answered_calls))}</td>
-                <td class="num">${(row.missedRate*100).toFixed(0)}%</td>
-                <td class="num">${escapeHtml(formatMetricValue(row.first_time_callers))}</td>
-              </tr>`).join('')}
-          </tbody>
-        </table>
-        ${rows.length > shown.length ? `<div class="blend-more">Showing top ${shown.length} of ${formatMetricValue(rows.length)}.</div>` : ''}
-      </div>`
-  });
-}
-function crMoversSection(model){
-  if (!CR.compare || !model.prevRows.length) return '';
-  const movers = computeMovers(model.rows, model.prevRows, {
-    keyFn: row => row.key || '',
-    valueFn: row => Number(row.total_calls || 0),
-    limit: 5,
-    suffix: 'calls',
-    metaFn: item => item.row ? `missed ${(crRate(item.row.missed_calls, item.row.total_calls)*100).toFixed(0)}%` : ''
-  });
-  if (!movers.length) return '';
-  return blendSectionShell({
-    src:'cr', id:'cr-movers', title:'CallRail · Biggest movers',
-    subtitle:'Versus the previous period', filters:'',
-    body: buildInsightMoversSection({ title:'', rows: movers })
-  });
-}
 function crCallRow(call){
   const open = CR.openCallId === String(call.id);
   const detail = CR.callDetails[String(call.id)];
-  const when = call.start_time ? String(call.start_time).replace('T', ' ').slice(0, 16) : '—';
-  const who = call.customer_name || call.customer_phone_number || 'Unknown caller';
+  const when = crWhen(call);
+  const who = crWho(call);
   const place = [call.customer_city, call.customer_state].filter(Boolean).join(', ');
   return `
     <div class="cr-call ${open ? 'is-open' : ''}">
+      <span class="cr-play-slot">${call.recording ? crPlayButton(call) : ''}</span>
       <button type="button" class="cr-call__head" data-cr-call="${escapeHtml(String(call.id))}" aria-expanded="${open}">
         <span class="cr-call__who">
           <b>${escapeHtml(who)}</b>
@@ -5036,7 +4734,8 @@ function crCallDetail(call, detail){
   if (detail.error) return `<div class="blend-empty"><b>Could not load this call</b>${escapeHtml(detail.error)}</div>`;
   const merged = Object.assign({}, call, detail.call || {});
   const facts = [
-    ['Source', merged.source_name || merged.source],
+    ['Source', merged.source || merged.source_name],
+    ['Tracking name', merged.source_name !== merged.source ? merged.source_name : ''],
     ['Campaign', merged.campaign],
     ['Keywords', merged.keywords],
     ['Landing page', merged.landing_page_url],
@@ -5064,72 +4763,118 @@ function crCallDetail(call, detail){
   return `
     ${detail.summary ? `<div class="cr-summary">${escapeHtml(detail.summary)}</div>` : ''}
     ${facts.length ? `<dl class="cr-facts">${facts.map(([k,v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(String(v))}</dd></div>`).join('')}</dl>` : ''}
-    ${merged.recording_player || merged.recording ? `<a class="cr-rec" href="${escapeHtml(merged.recording_player || merged.recording)}" target="_blank" rel="noopener">Open recording in CallRail</a>` : ''}
+    ${merged.recording || crRecordingLink(merged) ? `<div class="cr-recording">${merged.recording ? crPlayButton(merged, 'Play recording') : ''}${crRecordingLink(merged) ? `<a class="cr-rec" href="${escapeHtml(crRecordingLink(merged))}" target="_blank" rel="noopener">Open in CallRail ↗</a>` : ''}</div>` : '<div class="blend-hint">This call was not recorded.</div>'}
     ${transcript}`;
 }
-function crCallsSection(model){
-  const filters = `<input type="search" data-cr-filter="callSearch" placeholder="Filter callers" value="${escapeHtml(CR.filters.callSearch || '')}" />`;
-  if (CR.callsLoading){
-    return blendSectionShell({ src:'cr', id:'cr-calls', title:'CallRail · Calls',
-      subtitle:'Loading', filters:'', body:`<div class="blend-hint">Loading individual calls…</div>` });
-  }
-  if (!CR.calls){
-    return blendSectionShell({ src:'cr', id:'cr-calls', title:'CallRail · Calls',
-      subtitle:'Not loaded', filters:'',
-      body:`<div class="blend-empty"><b>Individual calls not loaded yet</b>Loading the call list is a separate request, so it only runs when you open this tab.</div>
-            <div class="blend-events__actions"><button type="button" class="blend-mini" data-cr-loadcalls="1">Load calls</button></div>` });
-  }
-  if (CR.calls.error){
-    return blendSectionShell({ src:'cr', id:'cr-calls', title:'CallRail · Calls',
-      subtitle:'Failed', filters:'',
-      body: blendNoData('Could not load calls', CR.calls.error) });
-  }
-  let rows = CR.calls.rows;
-  const search = (CR.filters.callSearch || '').trim().toLowerCase();
-  if (search){
-    rows = rows.filter(call => [call.customer_name, call.customer_phone_number, call.source_name, call.campaign, call.keywords]
-      .filter(Boolean).join(' ').toLowerCase().includes(search));
-  }
-  if (!rows.length){
-    return blendSectionShell({ src:'cr', id:'cr-calls', title:'CallRail · Calls',
-      subtitle:'Filtered', filters, body: blendNoData('No calls match', 'Clear the filter or widen the date range.') });
-  }
-  const selected = CR.filters.sources;
-  const scope = selected && selected.size === 1 ? ` · ${Array.from(selected)[0]}` : '';
-  return blendSectionShell({
-    src:'cr', id:'cr-calls',
-    title:'CallRail · Calls',
-    subtitle:`${formatMetricValue(rows.length)} of ${formatMetricValue(CR.calls.total || rows.length)}${scope}`,
-    filters,
-    body:`<div class="cr-calls">${rows.map(crCallRow).join('')}</div>
-      ${CR.calls.total > rows.length ? `<div class="blend-more">CallRail returns the 100 most recent calls for this range.</div>` : ''}`
-  });
+const crValues = row => ({
+  total_calls:Number(row.total_calls || 0), answered_calls:Number(row.answered_calls || 0), first_time_callers:Number(row.first_time_callers || 0),
+  missedRate: row.total_calls ? crRate(row.missed_calls, row.total_calls) : null,
+  average_duration: Number(row.average_duration || 0) || null
+});
+const CR_COLUMNS = [COLUMN.calls, COLUMN.answered, COLUMN.missedRate, COLUMN.firstTime, COLUMN.duration];
+function crDailySeries(model, compare){
+  const axis = blendDateAxis(model.range);
+  const prevAxis = compare && model.prevRange ? blendDateAxis(model.prevRange) : [];
+  const read = (rows, dates, pick, gap) => {
+    const map = new Map((rows || []).map(row => [String(row.key), pick(row)]));
+    return alignDaily(map, dates, { gap });
+  };
+  const line = (label, pick, options={}) => ({ label, colour:SRC_COLOUR.cr, format:options.format || FMT.count, axisFormat:options.axisFormat || compactAxis, delta:options.delta,
+    values: read(model.daily, axis, pick, options.gap),
+    prev: compare ? read(model.prevDaily, axis.map((_, i) => prevAxis[i]), pick, options.gap) : null,
+    weight: options.gap ? read(model.daily, axis, row => row.total_calls) : undefined,
+    prevWeight: options.gap && compare ? read(model.prevDaily, axis.map((_, i) => prevAxis[i]), row => row.total_calls) : undefined });
+  return { axis, series: {
+    total_calls: line('Calls', row => row.total_calls),
+    missed_calls: line('Missed calls', row => row.missed_calls, { delta:{ better:'down' } }),
+    first_time_callers: line('First-time callers', row => row.first_time_callers),
+    average_duration: line('Average length', row => row.average_duration, { gap:true, format:FMT.duration, axisFormat:FMT.duration, delta:{ better:'none' } })
+  } };
+}
+function crInsight(t, p){
+  if (!t.total_calls) return { tone:'neutral', text:'No calls matched these settings.' };
+  const missed = crRate(t.missed_calls, t.total_calls);
+  const lead = p?.total_calls ? `${changePhrase('Calls', t.total_calls, p.total_calls)} to ${FMT.count(t.total_calls)}` : `${FMT.count(t.total_calls)} calls came in`;
+  const before = p?.total_calls ? crRate(p.missed_calls, p.total_calls) : null;
+  const trend = before === null || Math.abs(missed - before) < 0.01 ? '' : missed > before ? `, up from ${(before * 100).toFixed(0)}%` : `, down from ${(before * 100).toFixed(0)}%`;
+  return { tone: toneOf(t.total_calls, p?.total_calls), text:`${lead}. ${t.missed_calls ? `${(missed * 100).toFixed(0)}% went unanswered${trend}` : 'None went unanswered'}.` };
+}
+function crRenderAll(){
+  crRenderConnection();
+  crRenderFilterCount();
+  crRenderSections();
 }
 function crRenderSections(){
   const model = CR.data;
   const host = $('crSections');
   if (!model || !host) return;
-  host.innerHTML = CR.tab === 'calls'
-    ? crCallsSection(model)
-    : [crOutcomeSection(model), crSourcesSection(model), crMoversSection(model)].join('');
-}
-function crRenderAll(){
-  if (!CR.data) return;
-  crRenderConnection();
-  crRenderFilterCount();
-  crRenderKpis();
-  crRenderChart();
-  crRenderSections();
-  qsa('.cr-tab').forEach(tab => {
-    const on = tab.getAttribute('data-cr-tab') === CR.tab;
-    tab.classList.toggle('is-on', on);
-    tab.setAttribute('aria-selected', String(on));
+  const t = model.totals;
+  const p = CR.compare ? model.prevTotals : null;
+  const { axis, series } = crDailySeries(model, !!p);
+  const group = CR_GROUPS.find(item => item.key === model.group) || CR_GROUPS[0];
+  const rows = pairRows(model.rows, model.prevRows, { compare:!!p, values:crValues, label: row => row.key || 'Unattributed' });
+  const voicemails = Math.min(Number(t.voicemails || 0), Number(t.total_calls || 0));
+  const tile = (key, label, now, before, format, delta) => ({ key, label, value:format(now), colour:SRC_COLOUR.cr,
+    delta: p ? KIT.change(now, before, delta) : null, was: p ? format(before) : '', spark: model.trendAvailable ? series[key]?.values : null });
+  KIT.render(host, {
+    id:'cr', file:`callrail-${model.range.start}-${model.range.end}`,
+    context: `${model.companyName || 'All companies'} · ${periodText(model.range, p && model.prevRange)}`,
+    insight: crInsight(t, p),
+    highlights: topMoves('sources', rows, COLUMN.calls),
+    tiles: [
+      tile('total_calls', 'Calls', t.total_calls, p?.total_calls, FMT.count),
+      Object.assign(tile('missed_calls', 'Missed calls', t.missed_calls, p?.missed_calls, FMT.count, { better:'down' }), { sub:`${(crRate(t.missed_calls, t.total_calls) * 100).toFixed(0)}% of calls` }),
+      Object.assign(tile('first_time_callers', 'First-time callers', t.first_time_callers, p?.first_time_callers, FMT.count), { sub:`${(crRate(t.first_time_callers, t.total_calls) * 100).toFixed(0)}% of calls` }),
+      tile('average_duration', 'Average length', t.average_duration, p?.average_duration, FMT.duration, { better:'none' })
+    ],
+    chart: model.trendAvailable ? { axis, series } : null,
+    split: {
+      title:'How calls ended', note:'Select answered or missed to list those calls.', facet: CR.filters.outcome || '',
+      pick: key => { CR.filters.outcome = CR.filters.outcome === key ? '' : key; crShowCalls(); },
+      parts: [
+        { key:'answered', label:'Answered', colour:'#1fae5c', value:Math.max(0, Number(t.answered_calls || 0) - voicemails) },
+        { key:'missed', label:'Missed', colour:'#dc3c3d', value:Number(t.missed_calls || 0) },
+        { key:'voicemail', label:'Voicemail', colour:'#fbb315', ink:'#2b1d00', value:voicemails, fixed:true }
+      ]
+    },
+    explorer: { tabs: [
+      { key:'sources', label:'Sources', heading:group.label, noun:'rows', primary:'total_calls', count:model.rows.length, colour:SRC_COLOUR.cr, columns:CR_COLUMNS, rows,
+        action: model.group === 'source' ? { label:'List these calls', attribute:'data-cr-calls-from' } : null,
+        controls: `<label>Group by<select data-cr-filter="group">${optionTags(CR_GROUPS.map(item => [item.key, item.label]), model.group)}</select></label>`,
+        emptyTitle:'No calls in this range', emptyText:'Try a longer date range, clear the filters, or check the company.' },
+      crCallsTab()
+    ] }
   });
+}
+// Opens the call list, which is its own request and only runs when asked for.
+function crShowCalls(){
+  KIT.view('cr').tab = 'calls';
+  if (!CR.calls && !CR.callsLoading) void crLoadCalls();
+  else crRenderSections();
+  void crPersist();
+}
+function crCallsTab(){
+  const tab = { key:'calls', label:'Calls', noun:'calls', controls:'', html:'', open: () => { if (!CR.calls && !CR.callsLoading) crShowCalls(); } };
+  const empty = (title, text, button='') => `<div class="rk-empty"><b>${escapeHtml(title)}</b>${escapeHtml(text)}${button}</div>`;
+  if (CR.callsLoading || !CR.calls) return Object.assign(tab, { html:'<div class="report-loading" role="status"><span aria-hidden="true"></span>Loading individual calls…</div>' });
+  if (CR.calls.error) return Object.assign(tab, { html: empty('Could not load calls', CR.calls.error, '<button type="button" class="rk-link" data-cr-loadcalls="1">Try again</button>') });
+  const source = CR.filters.sources?.size === 1 ? Array.from(CR.filters.sources)[0] : '';
+  const outcome = CR.filters.outcome || '';
+  tab.controls = `<input type="search" class="rk-search" data-cr-filter="callSearch" placeholder="Find a caller, number or campaign" aria-label="Find calls" value="${escapeHtml(CR.filters.callSearch || '')}">
+    <div class="rk-seg" role="group" aria-label="Show calls">${[['', 'All'], ['answered', 'Answered'], ['missed', 'Missed']].map(([key, label]) => `<button type="button" data-cr-outcome="${key}" aria-pressed="${outcome === key}" class="${outcome === key ? 'is-on' : ''}">${label}</button>`).join('')}</div>`;
+  const search = (CR.filters.callSearch || '').trim().toLowerCase();
+  const rows = CR.calls.rows.filter(call => (!outcome || !!call.answered === (outcome === 'answered'))
+    && (!search || [call.customer_name, call.customer_phone_number, call.source, call.source_name, call.campaign, call.keywords].filter(Boolean).join(' ').toLowerCase().includes(search)));
+  const chip = source ? `<button type="button" class="rk-filter" data-cr-calls-from="">Source: ${escapeHtml(source)} <span aria-hidden="true">×</span><span class="rk-sr">Show every source</span></button>` : '';
+  const partial = CR.calls.total > CR.calls.rows.length;
+  tab.html = `${chip}${rows.length ? `<div class="cr-calls">${rows.map(crCallRow).join('')}</div>` : empty('No matching calls', partial ? 'None of the 100 most recent calls match.' : 'Clear the search or choose All.')}
+    <div class="rk-foot"><span>${rows.length.toLocaleString()} call${rows.length === 1 ? '' : 's'}${partial ? ` · from the ${CR.calls.rows.length} most recent of ${Number(CR.calls.total).toLocaleString()}` : ''}</span></div>`;
+  return tab;
 }
 async function crPersist(){
   if (!CR.data) return;
   await sessionSet(SESSION_KEYS.cr, {
-    savedAt: Date.now(), tab: CR.tab, compare: CR.compare,
+    savedAt: Date.now(), compare: CR.compare,
     filters: Object.assign({}, CR.filters, {
       sources: CR.filters.sources ? Array.from(CR.filters.sources) : null
     }),
@@ -5137,20 +4882,23 @@ async function crPersist(){
   });
 }
 async function crRestore(){
+  await REPORT_VIEWS_READY;
   const saved = await sessionGet(SESSION_KEYS.cr);
-  if (!saved?.model) return false;
+  if (!saved?.model || CR.data || CR.loading) return false;
   try{
     CR.compare = !!saved.compare;
-    CR.tab = saved.tab === 'calls' ? 'calls' : 'overview';
     const filters = Object.assign({}, saved.filters || {});
     filters.sources = Array.isArray(filters.sources) ? new Set(filters.sources) : null;
     CR.filters = Object.assign(CR.filters, filters);
     CR.data = saved.model;
+    CR.lastRows = saved.model.rows || [];
+    CR.lastMeta = { start:saved.model.range?.start, end:saved.model.range?.end, groupBy:saved.model.group, groupByLabel:saved.model.group, companyName:saved.model.companyName };
     const compareEl = $('crCompare');
     if (compareEl) compareEl.checked = CR.compare;
     renderHtml('crResult', '');
     crRenderAll();
     setCacheNote('crReportCacheStatus', { source:'cache', fetchedAt: saved.savedAt }, { cached:'Restored from this browser session' });
+    if (KIT.view('cr').tab === 'calls') void crLoadCalls();
     return true;
   }catch(_){ return false; }
 }
@@ -5177,34 +4925,27 @@ function mountCallRail(){
     const nav = event.target?.closest?.('[data-cr-nav]')?.getAttribute('data-cr-nav');
     if (nav) $(nav)?.click();
   });
-  qsa('.cr-tab').forEach(tab => tab.addEventListener('click', () => {
-    CR.tab = tab.getAttribute('data-cr-tab') === 'calls' ? 'calls' : 'overview';
-    crRenderAll();
-    if (CR.tab === 'calls' && !CR.calls && CR.data) void crLoadCalls();
-    void crPersist();
-  }));
-
+  mountCallPlayer();
   const sections = $('crSections');
   sections?.addEventListener('click', event => {
+    const play = event.target?.closest?.('[data-cr-play]')?.getAttribute('data-cr-play');
+    if (play) return void crPlayCall(play);
     const callId = event.target?.closest?.('[data-cr-call]')?.getAttribute('data-cr-call');
     if (callId) return void crToggleCall(callId);
     if (event.target?.closest?.('[data-cr-loadcalls]')) return void crLoadCalls();
-    const source = event.target?.closest?.('[data-cr-source]')?.getAttribute('data-cr-source');
-    if (source != null){
-      if (!CR.filters.sources) CR.filters.sources = new Set();
-      const set = CR.filters.sources;
-      if (set.has(source)) set.delete(source); else set.add(source);
+    const from = event.target?.closest?.('[data-cr-calls-from]')?.getAttribute('data-cr-calls-from');
+    if (from != null){
+      CR.filters.sources = from ? new Set([from]) : null;
       CR.calls = null;
-      crRenderSections();
-      crRenderKpis();
-      void crPersist();
+      CR.callsLoading = false;
+      crShowCalls();
       return;
     }
-    const col = event.target?.closest?.('[data-blend-sort]')?.getAttribute('data-blend-sort');
-    if (col){
-      const current = CR.filters.sort;
-      CR.filters.sort = current.col === col ? { col, dir: current.dir * -1 } : { col, dir:-1 };
+    const outcome = event.target?.closest?.('[data-cr-outcome]')?.getAttribute('data-cr-outcome');
+    if (outcome != null){
+      CR.filters.outcome = outcome;
       crRenderSections();
+      void crPersist();
     }
   });
   sections?.addEventListener('change', event => {
@@ -5216,8 +4957,7 @@ function mountCallRail(){
   });
   sections?.addEventListener('input', event => {
     const key = event.target?.getAttribute?.('data-cr-filter');
-    if (key === 'search'){ CR.filters.search = event.target.value; crRenderSections(); }
-    else if (key === 'callSearch'){ CR.filters.callSearch = event.target.value; crRenderSections(); }
+    if (key === 'callSearch'){ CR.filters.callSearch = event.target.value; crRenderSections(); }
   });
 
   crRenderConnection();
@@ -5390,27 +5130,39 @@ async function wsApply(id){
   const workspace = WS.list.find(item => item.id === id);
   if (!workspace) return;
   WS.activeId = id;
-  await wsPersist();
   wsRender();
   wsCloseMenu();
+  await wsPersist();
+  if (WS.activeId !== id) return; // another client was picked meanwhile
 
+  // The reports on screen belong to the previous client.
+  clearGoogleReports();
+  clearCallrailReport();
   GBP_UI.applyClient(workspace);
 
-  if (workspace.gscSiteUrl && $('sites')){
-    $('sites').value = workspace.gscSiteUrl;
-    try { syncSitePickerLabel?.(); } catch(_){}
-  }
-  if (workspace.ga4PropertyId){
-    try { await gaSetSelectedProperty(workspace.ga4PropertyId); } catch(_){}
-  }
-  if (workspace.callrailAccountId && $('crAccount')){
-    $('crAccount').value = workspace.callrailAccountId;
-    try{
-      await crLoadCompanies();
-      if (workspace.callrailCompanyId && $('crCompany')) $('crCompany').value = workspace.callrailCompanyId;
-    }catch(_){}
-  }
-  clearResult(`Switched to ${workspace.name}.`);
+  // A source this client does not have is left unset, never inherited from the
+  // client before it.
+  const pick = (selectId, value) => {
+    if (value) sessionSelectionRecord(selectId, value);
+    else delete SESSION_SELECTION[selectId];
+    if ($(selectId)) $(selectId).value = value || '';
+  };
+  if (workspace.gscSiteUrl) setSelectedSite(workspace.gscSiteUrl, 'manual');
+  else { pick('sites', ''); syncSitePickerLabel(); setEnabled(); }
+  pick('gaProps', workspace.ga4PropertyId);
+  pick('crAccount', workspace.callrailAccountId);
+  sessionSelectionRecord('crCompany', workspace.callrailCompanyId || '');
+  blendRenderConnectors();
+  blendRenderSelectors();
+  await Promise.all([
+    gaHandlePropertyChange().catch(() => {}),
+    crLoadCompanies().catch(() => {})
+  ]);
+  if (WS.activeId !== id) return;
+  if ($('crCompany')) $('crCompany').value = workspace.callrailCompanyId || '';
+  crRenderConnection();
+  blendRenderSelectors();
+  notify(`Switched to ${workspace.name}.`);
 }
 function wsOpenMenu(){
   $('wsMenu')?.classList.remove('hidden');
@@ -5429,7 +5181,7 @@ async function wsSaveCurrent(){
   }
   const workspace = wsCaptureCurrent(name);
   if (!workspace.gscSiteUrl && !workspace.ga4PropertyId && !workspace.callrailCompanyId && !workspace.gbpLocationNames.length){
-    clearResult('Pick at least one property before saving a client.');
+    notify('Pick at least one property before saving a client.', { error:true });
     return;
   }
   const existingIndex = WS.list.findIndex(item => item.name.toLowerCase() === name.toLowerCase());
@@ -5440,7 +5192,8 @@ async function wsSaveCurrent(){
   wsRender();
   GBP_UI.applyClient(wsActive());
   if (input) input.value = '';
-  clearResult(`Saved ${name}.`);
+  wsCloseMenu();
+  notify(`Saved ${name}.`);
 }
 async function wsDelete(id){
   const workspace = WS.list.find(item => item.id === id);
@@ -5487,61 +5240,65 @@ async function renderAccountSwitcher(){
   }catch(_){ info = null; }
 
   if (!info){
-    host.innerHTML = `<p class="subtle-note">Google account status is unavailable.</p>`;
+    host.hidden = true;
     return;
   }
+  // One account needs no list: the line above already names it.
+  const row = (email, active, kind, attrs, removable) => `
+    <div class="st-account${active ? ' is-on' : ''}">
+      <button type="button" ${attrs} aria-pressed="${active}"><b>${escapeHtml(email)}</b><span>${kind}</span></button>
+      ${removable ? `<button type="button" class="st-remove" data-acct-del="${escapeHtml(email)}" title="Remove ${escapeHtml(email)}" aria-label="Remove ${escapeHtml(email)}">×</button>` : ''}
+    </div>`;
   const rows = [];
-  if (info.chromeAccount?.email){
-    rows.push(`
-      <div class="ws-item ${info.provider === 'chrome' ? 'is-active' : ''}" data-auth-provider="chrome">
-        <div class="ws-item__main">
-          <div class="ws-item__name">${escapeHtml(info.chromeAccount.email)}</div>
-          <div class="ws-item__meta">Chrome profile${info.provider === 'chrome' ? ' · Active account' : ' · Click to use'}</div>
-        </div>
-      </div>`);
-  }
-  (info.accounts || []).forEach(account => rows.push(`
-    <div class="ws-item ${account.active ? 'is-active' : ''}" data-acct="${escapeHtml(account.email)}">
-      <div class="ws-item__main">
-        <div class="ws-item__name">${escapeHtml(account.email)}</div>
-        <div class="ws-item__meta">Alternate account${account.active ? ' · Active account' : ' · Click to switch'}</div>
-      </div>
-      <button class="ws-item__del" data-acct-del="${escapeHtml(account.email)}" title="Disconnect ${escapeHtml(account.email)}" aria-label="Disconnect ${escapeHtml(account.email)}">×</button>
-    </div>`));
-  if (!rows.length){
-    host.innerHTML = `<p class="subtle-note">No Google account connected yet. Start with your Chrome profile account.</p>`;
-    return;
-  }
-  host.innerHTML = rows.join('') + (info.webAvailable ? '' : '<p class="subtle-note">Alternate-account sign-in is not configured.</p>');
+  if (info.chromeAccount?.email) rows.push(row(info.chromeAccount.email, info.provider === 'chrome', 'Chrome account', 'data-auth-provider="chrome"', false));
+  (info.accounts || []).forEach(account => rows.push(row(account.email, !!account.active, 'Added account', `data-acct="${escapeHtml(account.email)}"`, true)));
+  host.hidden = rows.length < 2;
+  host.innerHTML = rows.join('');
+}
+// Brings this surface in line with the signed-in account, whichever surface
+// changed it. setAccountLabel() clears the old account's data; this loads the
+// new account's lists.
+async function syncGoogleAccount(){
+  const before = DIRECT_MARKETING.googleIdentity;
+  const email = await setAccountLabel();
+  if (!email || before === DIRECT_MARKETING.googleIdentity) return;
+  await Promise.all([
+    loadSites().catch(e => showSitesNotice(statusCardForError(e, { retryTarget:'refreshSites' }))),
+    loadGaPropsOnce().catch(() => {})
+  ]);
+  blendRenderSelectors();
 }
 function mountAccountSwitcher(){
+  on('settingsServices', 'click', event => {
+    const nav = event.target.closest('[data-open-tab]')?.dataset.openTab;
+    if (nav) $(nav)?.click();
+  });
   on('googleAccountList', 'click', async (event) => {
     const removeEmail = event.target?.getAttribute?.('data-acct-del');
     if (removeEmail){
       event.stopPropagation();
-      await send({ type:'authRemoveAccount', email: removeEmail });
+      const removed = await send({ type:'authRemoveAccount', email: removeEmail });
+      if (!removed.ok) notify(removed.error || 'Could not disconnect that account.', { error:true });
       await renderAccountSwitcher();
-      await setAccountLabel();
+      await syncGoogleAccount();
       return;
     }
     const providerRow = event.target?.closest?.('[data-auth-provider="chrome"]');
     if (providerRow){
-      if (!providerRow.classList.contains('is-active')) $('useChromeGoogle')?.click();
+      if (providerRow.getAttribute('aria-pressed') !== 'true') $('useChromeGoogle')?.click();
       return;
     }
     const row = event.target?.closest?.('[data-acct]');
-    if (!row) return;
+    if (!row || row.getAttribute('aria-pressed') === 'true') return;
     const email = row.getAttribute('data-acct');
     const response = await send({ type:'authSelectAccount', email });
     if (!response?.ok){
-      clearResult('❌ ' + (response?.error || 'Could not switch account.'));
+      notify(response?.error || 'Could not switch account.', { error:true });
       return;
     }
     await renderAccountSwitcher();
-    await setAccountLabel();
-    await loadSites({ forceRefresh:false }).catch(()=>{});
-    await loadGaPropsOnce({ forceRefresh:false }).catch(()=>{});
-    clearResult(`Switched to ${email}.`);
+    await syncGoogleAccount();
+    notify(`Switched to ${email}.`);
   });
   on('googleSwitchTipAction', 'click', async () => {
     await chrome.storage.local.set({ [GOOGLE_SWITCH_TIP_KEY]: true });
@@ -5570,15 +5327,7 @@ const PERF_DIMS = [
 const PERF = {
   loading: false,
   data: null,
-  compare: true,
-  series: { clicks:true, impressions:true },
-  filters: {
-    query:   { search:'', sort:{ col:'clicks', dir:-1 } },
-    page:    { search:'', sort:{ col:'clicks', dir:-1 } },
-    country: { search:'', sort:{ col:'clicks', dir:-1 } },
-    device:  { search:'', sort:{ col:'clicks', dir:-1 } },
-    rows: 15
-  }
+  compare: true
 };
 function perfResolveRange(){
   const mode = $('perfRange')?.value || '28';
@@ -5600,8 +5349,11 @@ function perfResolveRange(){
   start.setDate(anchor.getDate() - (days - 1));
   return { start: blendISO(start), end: blendISO(anchor) };
 }
-async function perfLoadReport({ forceRefresh=false } = {}){
-  if (PERF.loading) return;
+const perfLoadReport = latestOnly(
+  () => controlSignature(['sites','perfScope','inspectUrl','perfRange','dateStart','dateEnd','perfCompare']),
+  perfLoadReportNow
+);
+async function perfLoadReportNow({ forceRefresh=false } = {}){
   const siteUrl = $('sites')?.value?.trim();
   if (!siteUrl){
     renderHtml('perfResult', statusCard('Pick a Search Console property first.'));
@@ -5628,7 +5380,10 @@ async function perfLoadReport({ forceRefresh=false } = {}){
   PERF.compare = compare;
   const prev = compare ? blendPrevRange(range) : null;
 
+  const epoch = REPORT_EPOCH;
+  const settings = RUN_SETTINGS.loadPerf();
   PERF.loading = true;
+  setReportBusy(['loadPerf', 'refreshPerf'], true);
   renderReportLoading('perfResult', forceRefresh ? 'Refreshing Search Console…' : 'Loading Search Console…');
   const dataState = currentGscDataState();
   const base = { type:'perf', siteUrl, url, pageOnly, dataState, forceRefresh };
@@ -5651,6 +5406,7 @@ async function perfLoadReport({ forceRefresh=false } = {}){
     const settled = await Promise.all(requests);
     const raw = {};
     names.forEach((name, index) => { raw[name] = settled[index]; });
+    if (epoch !== REPORT_EPOCH) return;
 
     if (raw.trend && !raw.trend.ok && raw.summary && !raw.summary.ok){
       throw apiErrorFromResponse(raw.summary, 'Search Console request failed.');
@@ -5685,282 +5441,200 @@ async function perfLoadReport({ forceRefresh=false } = {}){
       axis: blendDateAxis(range),
       daily: {
         clicks: blendDailyMap(trendRows, 0, row => row.clicks),
-        impressions: blendDailyMap(trendRows, 0, row => row.impressions)
+        impressions: blendDailyMap(trendRows, 0, row => row.impressions),
+        // A day without impressions has no rate or rank to plot.
+        ctr: blendDailyMap(trendRows.filter(row => row.impressions), 0, row => row.ctr),
+        position: blendDailyMap(trendRows.filter(row => row.impressions), 0, row => row.position)
       },
       dailyPrev: {
         clicks: blendDailyMap(trendPrevRows, 0, row => row.clicks),
-        impressions: blendDailyMap(trendPrevRows, 0, row => row.impressions)
+        impressions: blendDailyMap(trendPrevRows, 0, row => row.impressions),
+        // A day without impressions has no rate or rank to plot.
+        ctr: blendDailyMap(trendPrevRows.filter(row => row.impressions), 0, row => row.ctr),
+        position: blendDailyMap(trendPrevRows.filter(row => row.impressions), 0, row => row.position)
       },
-      totals, prevTotals, dims,
-      positionBands: perfBands(dims.query.rows.length ? dims.query.rows : dims.page.rows)
+      totals, prevTotals, dims
     };
-    renderHtml('perfResult', '');
+    renderHtml('perfResult', reportNotice(settled, 'refreshPerf'));
     perfRenderAll();
+    markSettingsShown('loadPerf', settings);
     void perfPersist();
-    setCacheNote('perfCacheStatus', { source: forceRefresh ? 'network' : 'mixed', fetchedAt: Date.now() }, {
-      network:'Search Console refreshed', mixed:'Search Console updated'
+    setCacheNote('perfCacheStatus', combineCacheMeta(settled.map(result => result?.cache)), {
+      network:'Search Console refreshed', cached:'Cached Search Console report', mixed:'Search Console updated',
+      stale:'Search Console could not be reached. Showing the last report'
     });
   }catch(e){
-    renderApiError('perfResult', e, 'refreshPerf');
+    if (epoch === REPORT_EPOCH) renderApiError('perfResult', e, 'refreshPerf');
   }finally{
     PERF.loading = false;
+    setReportBusy(['loadPerf', 'refreshPerf'], false);
   }
 }
-function perfBands(rows){
-  if (!rows?.length) return null;
-  const buckets = [
-    { label:'1–3', tone:'strong', value:0 },
-    { label:'4–10', tone:'mid', value:0 },
-    { label:'11–20', tone:'opp', value:0 },
-    { label:'21+', tone:'far', value:0 }
-  ];
-  rows.forEach(row => {
-    const position = Number(row.position || 0);
-    if (!position) return;
-    if (position <= 3) buckets[0].value += 1;
-    else if (position <= 10) buckets[1].value += 1;
-    else if (position <= 20) buckets[2].value += 1;
-    else buckets[3].value += 1;
-  });
-  return buckets.some(bucket => bucket.value) ? buckets : null;
+const PERF_BANDS = [
+  { key:'top3', label:'Top 3', colour:'#6fdc98', ink:'#062a14', test: position => position <= 3 },
+  { key:'page1', label:'4–10', colour:'#39b86a', ink:'#062a14', test: position => position <= 10 },
+  { key:'page2', label:'11–20', colour:'#259150', test: position => position <= 20 },
+  { key:'beyond', label:'21+', colour:'#1c6b3e', test: () => true }
+];
+const perfBandOf = position => Number(position) > 0 ? PERF_BANDS.find(band => band.test(Number(position))).key : '';
+const perfValues = row => ({
+  clicks: Number(row.clicks || 0), impressions: Number(row.impressions || 0),
+  ctr: row.impressions ? Number(row.ctr || 0) : null, position: Number(row.position || 0) || null
+});
+// "https://site.com/a/b" reads as "/a/b" while every page is on one host.
+function pageLabeller(rows){
+  const hosts = new Set(rows.map(row => { try { return new URL(row.key).host; } catch { return ''; } }));
+  return row => {
+    try { const url = new URL(row.key); return `${hosts.size > 1 ? url.host : ''}${decodeURI(url.pathname)}${url.search}`; }
+    catch { return row.key || '(not set)'; }
+  };
 }
-function perfRenderKpis(){
-  const model = PERF.data;
-  const host = $('perfKpis');
-  if (!model || !host) return;
-  const t = model.totals;
-  const p = model.prevTotals;
-  const compare = PERF.compare && p;
-  const ctr = t.impressions ? t.clicks / t.impressions : 0;
-  const prevCtr = p && p.impressions ? p.clicks / p.impressions : null;
-
-  host.innerHTML = [
-    blendKpiCard({ src:'gsc', label:'Clicks', value: formatMetricValue(t.clicks),
-      delta: compare ? metricDelta(t.clicks, p.clicks) : null,
-      sub: `${escapeHtml(model.range.start)} → ${escapeHtml(model.range.end)}` }),
-    blendKpiCard({ src:'gsc', label:'Impressions', value: formatMetricValue(t.impressions),
-      delta: compare ? metricDelta(t.impressions, p.impressions) : null,
-      sub: model.pageOnly ? 'This page only' : 'Whole property' }),
-    blendKpiCard({ src:'gsc', label:'CTR', value: `${(ctr * 100).toFixed(2)}%`,
-      delta: compare && prevCtr != null ? formatPointDelta(ctr, prevCtr, { digits:2 }) : null,
-      sub: `<b>${escapeHtml(formatMetricValue(t.clicks))}</b> of ${escapeHtml(formatMetricValue(t.impressions))}` }),
-    blendKpiCard({ src:'gsc', label:'Avg position', value: t.position ? t.position.toFixed(1) : '—',
-      delta: compare && p.position ? formatAbsDelta(t.position, p.position, { inverse:true }) : null,
-      sub: model.positionBands ? `${model.positionBands[0].value + model.positionBands[1].value} in the top 10` : 'Impression-weighted by Google' })
-  ].join('');
+const REGION_NAMES = (() => { try { return new Intl.DisplayNames(undefined, { type:'region' }); } catch { return null; } })();
+// Search Console reports ISO alpha-3 codes; browsers only name alpha-2 ones.
+const ALPHA3 = 'afgAF albAL dzaDZ andAD agoAO argAR armAM ausAU autAT azeAZ bhsBS bhrBH bgdBD brbBB blrBY belBE blzBZ benBJ btnBT bolBO bihBA bwaBW braBR brnBN bgrBG bfaBF khmKH cmrCM canCA chlCL chnCN colCO cogCG codCD criCR civCI hrvHR cubCU cypCY czeCZ dnkDK domDO ecuEC egyEG slvSV estEE ethET fjiFJ finFI fraFR gabGA gmbGM geoGE deuDE ghaGH grcGR gtmGT ginGN guyGY htiHT hndHN hkgHK hunHU islIS indIN idnID irnIR irqIQ irlIE isrIL itaIT jamJM jpnJP jorJO kazKZ kenKE kwtKW kgzKG laoLA lvaLV lbnLB lbyLY ltuLT luxLU macMO mdgMG mwiMW mysMY mdvMV mliML mltMT mrtMR musMU mexMX mdaMD mcoMC mngMN mneME marMA mozMZ mmrMM namNA nplNP nldNL nzlNZ nicNI nerNE ngaNG korKR mkdMK norNO omnOM pakPK psePS panPA pngPG pryPY perPE phlPH polPL prtPT priPR qatQA rouRO rusRU rwaRW sauSA senSN srbRS sycSC sleSL sgpSG svkSK svnSI somSO zafZA sspSS espES lkaLK sdnSD surSR sweSE cheCH syrSY twnTW tjkTJ tzaTZ thaTH tlsTL tgoTG ttoTT tunTN turTR tkmTM ugaUG ukrUA areAE gbrGB usaUS uryUY uzbUZ venVE vnmVN yemYE zmbZM zweZW reuRE glpGP mtqMQ guiGF pyfPF nclNC jeyJE ggyGG imnIM gibGI cymKY bmuBM guamGU gumGU virVI abwAW cuwCW xkkXK';
+const ALPHA2 = new Map(ALPHA3.split(' ').map(pair => [pair.slice(0, 3), pair.slice(-2)]));
+function countryLabel(code){
+  const key = String(code || '').toLowerCase();
+  const short = ALPHA2.get(key);
+  try { if (short && REGION_NAMES) return REGION_NAMES.of(short); } catch { /* not a region the browser knows */ }
+  return key === 'zzz' ? 'Unknown region' : key.toUpperCase() || '(not set)';
 }
-function perfRenderChart(){
-  const model = PERF.data;
-  const host = $('perfChart');
-  if (!model || !host) return;
-  const axis = model.axis;
-  if (axis.length < 2 || !model.daily.clicks.size){
-    host.classList.add('hidden');
-    return;
+// One explorer tab from Search Console rows. Shared with the blended report.
+function gscTab(dim, rows, prevRows, compare){
+  const kinds = {
+    query: { label:'Queries', noun:'queries', heading:'Query' },
+    page: { label:'Pages', noun:'pages', heading:'Page' },
+    country: { label:'Countries', noun:'countries', heading:'Country' },
+    device: { label:'Devices', noun:'devices', heading:'Device' }
+  };
+  const pageName = dim === 'page' ? pageLabeller(rows) : null;
+  const label = { page: pageName, country: row => countryLabel(row.key), device: row => toTitleCase(row.key) }[dim];
+  return Object.assign({
+    key: dim, primary:'clicks', colour: SRC_COLOUR.gsc, count: rows.length,
+    columns: [COLUMN.clicks, COLUMN.impressions, COLUMN.ctr, COLUMN.position],
+    rows: pairRows(rows, prevRows, { cap:500, compare, values:perfValues, label,
+      extra: row => ({ link: dim === 'page' ? row.key : '', facet: perfBandOf(row.position) }) }),
+    emptyTitle: `No ${kinds[dim].noun} returned`,
+    emptyText: 'Search Console may have nothing for this range, or may be withholding rare entries for privacy.'
+  }, kinds[dim], rows.length >= 500 ? { note: `Showing the top 500 ${kinds[dim].noun} by clicks.` } : {});
+}
+// Clicks are impressions times CTR, so the larger of the two moves is the cause.
+function perfInsight(now, before, scope){
+  const ctr = row => row?.impressions ? row.clicks / row.impressions : 0;
+  if (!before?.clicks || !before.impressions || !now.clicks || !now.impressions){
+    return { tone:'neutral', text: now.impressions
+      ? `${scope} earned ${FMT.count(now.clicks)} clicks from ${FMT.count(now.impressions)} impressions.`
+      : 'Search Console recorded no impressions in this range.' };
   }
-  host.classList.remove('hidden');
-  const series = [
-    { key:'clicks', label:'Clicks', colour:'#39e07a' },
-    { key:'impressions', label:'Impressions', colour:'#5dcaa5' }
-  ].filter(item => PERF.series[item.key]);
-
-  const W = 700, H = 190, PAD_L = 6, PAD_R = 6, PAD_T = 12, PAD_B = 22;
-  const plotW = W - PAD_L - PAD_R, plotH = H - PAD_T - PAD_B;
-  const x = index => PAD_L + (index * plotW / Math.max(1, axis.length - 1));
-
-  const paths = series.map(item => {
-    const values = axis.map(date => Number(model.daily[item.key].get(date) || 0));
-    const prevValues = axis.map((_, index) => {
-      const prevAxis = Array.from(model.dailyPrev[item.key].values());
-      return Number(prevAxis[index] || 0);
-    });
-    const max = Math.max(1, ...values, ...(PERF.compare ? prevValues : []));
-    const y = value => PAD_T + plotH * (1 - (value / max));
-    const line = values.map((value, index) => `${index ? 'L' : 'M'}${x(index).toFixed(1)} ${y(value).toFixed(1)}`).join(' ');
-    const ghost = PERF.compare && prevValues.some(value => value > 0)
-      ? `<path d="${prevValues.map((value, index) => `${index ? 'L' : 'M'}${x(index).toFixed(1)} ${y(value).toFixed(1)}`).join(' ')}" fill="none" stroke="${item.colour}" stroke-width="1.4" stroke-dasharray="4 4" opacity=".38"></path>`
-      : '';
-    return `${ghost}<path d="${line}" fill="none" stroke="${item.colour}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path>`;
-  }).join('');
-
-  const grid = [0, 0.5, 1].map(fraction => {
-    const y = PAD_T + plotH * fraction;
-    return `<line x1="${PAD_L}" y1="${y}" x2="${W - PAD_R}" y2="${y}" stroke="rgba(255,255,255,.06)"></line>`;
-  }).join('');
-  const tickEvery = Math.max(1, Math.ceil(axis.length / 6));
-  const ticks = axis.map((date, index) => (index % tickEvery === 0 || index === axis.length - 1)
-    ? `<text x="${x(index).toFixed(1)}" y="${H - 6}" fill="rgba(136,168,150,.6)" font-size="10" text-anchor="middle">${escapeHtml(date.slice(5))}</text>`
-    : '').join('');
-
-  host.innerHTML = `
-    <div class="blend-chart-head">
-      <div>
-        <div class="blend-chart-title">Daily performance</div>
-        <div class="blend-chart-note">${PERF.compare ? 'Dashed line is the previous period. ' : ''}Each line is scaled to its own peak. Hover for exact values.</div>
-      </div>
-      <div class="blend-legend-toggles">
-        ${['clicks', 'impressions'].map(key => `
-          <button type="button" class="blend-legend-btn ${PERF.series[key] ? 'is-on' : ''}" data-perf-series="${key}">
-            <i style="background:${key === 'clicks' ? '#39e07a' : '#5dcaa5'}"></i>${key === 'clicks' ? 'Clicks' : 'Impressions'}
-          </button>
-        `).join('')}
-      </div>
-    </div>
-    <div class="blend-plot" id="perfPlot">
-      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Search Console daily performance">
-        ${grid}${paths}${ticks}
-        <line id="perfCursor" x1="0" y1="${PAD_T}" x2="0" y2="${PAD_T + plotH}" stroke="rgba(255,255,255,.25)" opacity="0"></line>
-        <rect class="blend-plot__hit" x="0" y="0" width="${W}" height="${H}" id="perfHit"></rect>
-      </svg>
-      <div class="blend-tip hidden" id="perfTip"></div>
-    </div>
-  `;
-  perfBindChart({ W, PAD_L, plotW, axis });
+  const clicks = Math.log(now.clicks / before.clicks);
+  if (Math.abs(clicks) < 0.02) return { tone:'neutral', text:`Clicks held steady at ${FMT.count(now.clicks)}.` };
+  const shown = Math.log(now.impressions / before.impressions);
+  const rate = Math.log(ctr(now) / ctr(before));
+  const cause = Math.abs(shown) >= Math.abs(rate)
+    ? `because ${scope === 'This page' ? 'the page' : 'the site'} was shown ${shown > 0 ? 'more' : 'less'} often in search`
+    : `because ${rate > 0 ? 'more' : 'fewer'} of the people who saw it clicked`;
+  return { tone: clicks > 0 ? 'good' : 'bad', text:`${changePhrase('Clicks', now.clicks, before.clicks)}, mostly ${cause}.` };
 }
-function perfBindChart(geo){
-  const plot = $('perfPlot'), hit = $('perfHit'), tip = $('perfTip'), cursor = $('perfCursor');
-  if (!plot || !hit || !tip) return;
-  hit.addEventListener('mousemove', event => {
-    const rect = plot.getBoundingClientRect();
-    if (!rect.width) return;
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    const step = geo.plotW / Math.max(1, geo.axis.length - 1);
-    const index = Math.min(geo.axis.length - 1, Math.max(0, Math.round((ratio * geo.W - geo.PAD_L) / step)));
-    const date = geo.axis[index];
-    const model = PERF.data;
-    const rows = [
-      PERF.series.clicks ? ['Clicks', '#39e07a', model.daily.clicks.get(date) || 0] : null,
-      PERF.series.impressions ? ['Impressions', '#5dcaa5', model.daily.impressions.get(date) || 0] : null
-    ].filter(Boolean);
-    if (!rows.length) return tip.classList.add('hidden');
-    tip.innerHTML = `<div class="blend-tip__date">${escapeHtml(date)}</div>` + rows.map(([label, colour, value]) =>
-      `<div class="blend-tip__row"><span><i style="background:${colour}"></i>${label}</span><strong>${escapeHtml(formatMetricValue(value))}</strong></div>`).join('');
-    tip.classList.remove('hidden');
-    const left = geo.PAD_L + index * step;
-    tip.style.left = `${(left / geo.W) * 100}%`;
-    tip.style.top = `${rect.height * 0.62}px`;
-    if (cursor){ cursor.setAttribute('x1', left); cursor.setAttribute('x2', left); cursor.setAttribute('opacity', '1'); }
-  });
-  hit.addEventListener('mouseleave', () => {
-    tip.classList.add('hidden');
-    if (cursor) cursor.setAttribute('opacity', '0');
-  });
-}
-function perfDimSection(dim){
-  const model = PERF.data;
-  const bucket = model.dims[dim.key];
-  const state = PERF.filters[dim.key];
-  const filters = `<input type="search" data-perf-filter="${dim.key}" placeholder="Filter ${escapeHtml(dim.noun)}s" value="${escapeHtml(state.search)}" />`;
-  if (!bucket?.rows?.length){
-    return blendSectionShell({
-      src:'gsc', id:`perf-${dim.key}`, title:`Search Console · ${dim.label}`,
-      subtitle:'No rows returned', filters,
-      body: blendNoData(`No ${dim.noun} data`, 'Search Console may not have data for this dimension in the selected range.')
-    });
-  }
-  const prevMap = new Map(bucket.prev.map(row => [row.key, row]));
-  let rows = bucket.rows.map(row => Object.assign({}, row, { prevClicks: prevMap.get(row.key)?.clicks ?? null }));
-  const search = state.search.trim().toLowerCase();
-  if (search) rows = rows.filter(row => row.key.toLowerCase().includes(search));
-  rows = blendSortRows(rows, state.sort);
-  const shown = rows.slice(0, PERF.filters.rows);
-  if (!shown.length){
-    return blendSectionShell({
-      src:'gsc', id:`perf-${dim.key}`, title:`Search Console · ${dim.label}`, subtitle:'Filtered', filters,
-      body: blendNoData('No rows match', 'Clear the filter or widen the date range.')
-    });
-  }
-  const max = Math.max(1, ...shown.map(row => row.clicks));
-  const totalClicks = blendSum(rows, 'clicks');
-  const totalImpr = blendSum(rows, 'impressions');
-  return blendSectionShell({
-    src:'gsc', id:`perf-${dim.key}`,
-    title:`Search Console · ${dim.label}`,
-    subtitle:`${formatMetricValue(rows.length)} ${dim.noun}${rows.length === 1 ? '' : 's'}`,
-    filters,
-    body:`
-      <div class="blend-table-shell">
-        <table class="blend-table">
-          <thead><tr>
-            ${blendHeadCell(dim.label.replace(/s$/, ''), 'key', state.sort, false)}
-            ${blendHeadCell('Clicks', 'clicks', state.sort)}
-            ${blendHeadCell('Impressions', 'impressions', state.sort)}
-            ${blendHeadCell('CTR', 'ctr', state.sort)}
-            ${blendHeadCell('Position', 'position', state.sort)}
-          </tr></thead>
-          <tbody>
-            <tr class="is-total">
-              <td>All ${escapeHtml(dim.noun)}s</td>
-              <td class="num">${escapeHtml(formatMetricValue(totalClicks))}</td>
-              <td class="num">${escapeHtml(formatMetricValue(totalImpr))}</td>
-              <td class="num">${totalImpr ? ((totalClicks / totalImpr) * 100).toFixed(2) : '0.00'}%</td>
-              <td class="num">—</td>
-            </tr>
-            ${shown.map(row => `
-              <tr>
-                <td><span class="blend-name" title="${escapeHtml(row.key)}">${escapeHtml(row.key || '—')}</span></td>
-                <td class="num">${escapeHtml(formatMetricValue(row.clicks))}${PERF.compare ? blendDeltaTag(row.clicks, row.prevClicks) : ''}${blendBar(row.clicks, max)}</td>
-                <td class="num">${escapeHtml(formatMetricValue(row.impressions))}</td>
-                <td class="num">${(row.ctr * 100).toFixed(2)}%</td>
-                <td class="num">${row.position ? row.position.toFixed(1) : '—'}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-        ${rows.length > shown.length ? `<div class="blend-more">Showing top ${shown.length} of ${formatMetricValue(rows.length)}.</div>` : ''}
-      </div>
-    `
-  });
-}
-function perfRenderSections(){
+function perfRenderAll(){
   const model = PERF.data;
   const host = $('perfSections');
   if (!model || !host) return;
-  const bands = model.positionBands
-    ? blendSectionShell({
-        src:'gsc', id:'perf-bands', title:'Search Console · Position bands',
-        subtitle:'Where your queries currently rank', filters:'',
-        body: buildInsightBandsSection({ type:'bands', title:'', bands: model.positionBands })
-      })
-    : '';
-  host.innerHTML = bands + PERF_DIMS.map(perfDimSection).join('');
-}
-function perfRenderAll(){
-  if (!PERF.data) return;
-  perfRenderKpis();
-  perfRenderChart();
-  perfRenderSections();
+  const t = model.totals;
+  const p = PERF.compare ? model.prevTotals : null;
+  const axis = model.axis;
+  const prevAxis = model.prevRange ? blendDateAxis(model.prevRange) : [];
+  const now = key => alignDaily(model.daily[key], axis, { gap: key === 'ctr' || key === 'position' });
+  const before = key => p && model.prevRange ? alignDaily(model.dailyPrev[key], axis.map((_, i) => prevAxis[i]), { gap: key === 'ctr' || key === 'position' }) : null;
+  const weights = { weight: now('impressions'), prevWeight: before('impressions') };
+  const series = {
+    clicks: { label:'Clicks', colour:SRC_COLOUR.gsc, values:now('clicks'), prev:before('clicks'), format:FMT.count, axisFormat:compactAxis },
+    impressions: { label:'Impressions', colour:SRC_COLOUR.gsc, values:now('impressions'), prev:before('impressions'), format:FMT.count, axisFormat:compactAxis }
+  };
+  if (model.daily.ctr?.size) series.ctr = Object.assign({ label:'CTR', colour:SRC_COLOUR.gsc, values:now('ctr'), prev:before('ctr'), format:FMT.percent(2), axisFormat:FMT.percent(1), delta:DELTA.points }, weights);
+  if (model.daily.position?.size) series.position = Object.assign({ label:'Average position', colour:SRC_COLOUR.gsc, values:now('position'), prev:before('position'), format:FMT.decimal(1), invert:true, delta:DELTA.rank }, weights);
+
+  const ctr = t.impressions ? t.clicks / t.impressions : 0;
+  const prevCtr = p?.impressions ? p.clicks / p.impressions : null;
+  const tile = (key, label, value, prev, format, delta) => ({
+    key, label, value: value === null ? '—' : format(value), colour:SRC_COLOUR.gsc,
+    delta: p && prev !== null ? KIT.change(value, prev, delta) : null, was: p && prev !== null ? format(prev) : '',
+    // A sparkline reads up as better, so rank is flipped.
+    spark: key === 'position' ? series.position?.values.map(v => v === null ? null : -v) : series[key]?.values
+  });
+  const tabs = PERF_DIMS.map(dim => gscTab(dim.key, model.dims[dim.key].rows, model.dims[dim.key].prev, !!p));
+  const bandTab = tabs[0].rows.length ? tabs[0] : tabs[1];
+  const scope = model.pageOnly ? 'This page' : 'Your site';
+  KIT.render(host, {
+    id:'perf', file:`search-console-${model.range.start}-${model.range.end}`,
+    context: `${String(model.pageOnly ? model.url : model.siteUrl).replace(/^sc-domain:/, '')} · ${periodText(model.range, p && model.prevRange)}`,
+    insight: perfInsight(t, p, scope),
+    highlights: topMoves(bandTab.key, bandTab.rows, COLUMN.clicks),
+    tiles: [
+      tile('clicks', 'Clicks', t.clicks, p ? p.clicks : null, FMT.count),
+      tile('impressions', 'Impressions', t.impressions, p ? p.impressions : null, FMT.count),
+      tile('ctr', 'CTR', ctr, prevCtr, FMT.percent(2), DELTA.points),
+      tile('position', 'Average position', Number(t.position) || null, p?.position || null, FMT.decimal(1), DELTA.rank)
+    ],
+    chart: { axis, series },
+    split: {
+      title: `Where your ${bandTab.noun} rank`, note:'Select a group to list it below.', tab: bandTab.key,
+      parts: PERF_BANDS.map(band => ({ key:band.key, label:band.label, colour:band.colour, ink:band.ink,
+        value: bandTab.rows.filter(row => !row.gone && row.facet === band.key).length }))
+    },
+    explorer: { tabs }
+  });
 }
 async function perfPersist(){
   if (!PERF.data) return;
   await sessionSet(SESSION_KEYS.perf, {
     savedAt: Date.now(),
+    rangeMode: $('perfRange')?.value || '',
     compare: PERF.compare,
-    series: PERF.series,
     model: Object.assign({}, PERF.data, {
       daily: sessionPackMaps(PERF.data.daily),
       dailyPrev: sessionPackMaps(PERF.data.dailyPrev)
     })
   });
 }
+// Puts the date control back to what the restored report covers.
+function restoreRangeMode(selectId, startId, endId, mode, range){
+  const select = $(selectId);
+  if (!select || !Array.from(select.options).some(option => option.value === mode)) return;
+  select.value = mode;
+  if (mode !== 'custom') return;
+  $(startId).value = range?.start || '';
+  $(endId).value = range?.end || '';
+  syncDateRangeControl(startId);
+  setDateRangeMode(selectId, startId, true);
+}
 async function perfRestore(){
+  await REPORT_VIEWS_READY;
   const saved = await sessionGet(SESSION_KEYS.perf);
-  if (!saved?.model) return false;
+  if (!saved?.model || PERF.data || PERF.loading) return false;
   try{
     if (!saved.model.dataState || normalizeGscDataState(saved.model.dataState) !== currentGscDataState()) return false;
     PERF.compare = !!saved.compare;
-    PERF.series = Object.assign(PERF.series, saved.series || {});
     PERF.data = Object.assign({}, saved.model, {
       daily: sessionUnpackMaps(saved.model.daily),
       dailyPrev: sessionUnpackMaps(saved.model.dailyPrev)
     });
     const compareEl = $('perfCompare');
     if (compareEl) compareEl.checked = PERF.compare;
+    restoreRangeMode('perfRange', 'dateStart', 'dateEnd', saved.rangeMode, PERF.data.range);
     renderHtml('perfResult', '');
     perfRenderAll();
     setCacheNote('perfCacheStatus', { source:'cache', fetchedAt: saved.savedAt }, { cached:'Restored from this browser session' });
     return true;
   }catch(_){ return false; }
+}
+// The report on screen can outlive the property picker. Say whose it is.
+function perfFlagOtherProperty(){
+  const shown = PERF.data?.siteUrl;
+  const note = $('perfCacheStatus');
+  if (!shown || !note || PERF.loading || shown === $('sites')?.value) return;
+  note.textContent = `This report is for ${shown}. Update to load the selected property.`;
+  note.classList.remove('hidden');
+  note.classList.add('is-stale');
 }
 function mountPerf(){
   on('loadPerf', 'click', () => { void perfLoadReport(); });
@@ -5973,32 +5647,8 @@ function mountPerf(){
   ['perfScope', 'perfCompare', 'dateStart', 'dateEnd'].forEach(id => {
     on(id, 'change', () => { if (PERF.data) void perfLoadReport(); });
   });
-  $('perfChart')?.addEventListener('click', event => {
-    const key = event.target?.closest?.('[data-perf-series]')?.getAttribute('data-perf-series');
-    if (!key) return;
-    // Refuse to hide the last visible line; an empty chart is not a useful state.
-    const visible = Object.values(PERF.series).filter(Boolean).length;
-    if (PERF.series[key] && visible <= 1) return;
-    PERF.series[key] = !PERF.series[key];
-    perfRenderChart();
-  });
-  const sections = $('perfSections');
-  sections?.addEventListener('click', event => {
-    const col = event.target?.closest?.('[data-blend-sort]')?.getAttribute('data-blend-sort');
-    if (!col) return;
-    const id = event.target.closest('[data-blend-section]')?.getAttribute('data-blend-section') || '';
-    const dimKey = id.replace('perf-', '');
-    const state = PERF.filters[dimKey];
-    if (!state) return;
-    state.sort = state.sort.col === col ? { col, dir: state.sort.dir * -1 } : { col, dir: -1 };
-    perfRenderSections();
-  });
-  sections?.addEventListener('input', event => {
-    const dimKey = event.target?.getAttribute?.('data-perf-filter');
-    if (!dimKey || !PERF.filters[dimKey]) return;
-    PERF.filters[dimKey].search = event.target.value;
-    perfRenderSections();
-  });
+  on('sites', 'change', perfFlagOtherProperty);
+  on('perfScope', 'change', () => syncPageField());
   void perfRestore();
 }
 
@@ -6021,20 +5671,10 @@ const BLEND = {
   data: null,
   filters: {
     gaDim: 'sessionDefaultChannelGroup',
-    gaSearch: '',
-    gaSort: { col:'sessions', dir:-1 },
-    keySort: { col:'keyEvents', dir:-1 },
     crGroup: 'source',
-    crSources: null,
-    crSort: { col:'total_calls', dir:-1 },
     gscDim: 'page',
-    gscSearch: '',
-    gscSort: { col:'clicks', dir:-1 },
-    keySearch: '',
-    keyChannels: null,
-    rows: 15
-  },
-  series: { sessions:true, clicks:true, keyEvents:true, calls:true }
+    keyChannels: null
+  }
 };
 
 function blendNormalisePath(value){
@@ -6433,22 +6073,28 @@ async function blendHydrateSegment(){
     const value = stored?.[BLEND_SEGMENT_KEY];
     if (value && BLEND_SEGMENTS[value]) BLEND_SEGMENT = value;
   }catch(_){ /* keep the default */ }
-  const select = $('blendSegmentChoice');
-  if (select) select.value = BLEND_SEGMENT;
+  ['blendSegmentChoice', 'blendSegmentQuick'].forEach(id => { if ($(id)) $(id).value = BLEND_SEGMENT; });
 }
 function mountBlendSegment(){
-  const select = $('blendSegmentChoice');
-  if (!select) return;
-  select.innerHTML = Object.entries(BLEND_SEGMENTS)
-    .map(([id, seg]) => `<option value="${id}">${escapeHtml(seg.label)}</option>`).join('');
-  select.value = BLEND_SEGMENT;
-  select.addEventListener('change', async () => {
-    const value = select.value;
-    if (!BLEND_SEGMENTS[value]) return;
-    BLEND_SEGMENT = value;
-    try { await chrome.storage.local.set({ [BLEND_SEGMENT_KEY]: value }); } catch(_){}
-    // Re-render what is already loaded. Nothing refetches until Run.
-    if (BLEND.data) blendRenderAll();
+  // The same choice sits in Settings and in the report's own bar.
+  const selects = ['blendSegmentChoice', 'blendSegmentQuick'].map($).filter(Boolean);
+  selects.forEach(select => {
+    select.innerHTML = Object.entries(BLEND_SEGMENTS)
+      .map(([id, seg]) => `<option value="${id}">${escapeHtml(seg.label)}</option>`).join('');
+    select.value = BLEND_SEGMENT;
+    select.addEventListener('change', () => {
+      if (!BLEND_SEGMENTS[select.value]) return;
+      BLEND_SEGMENT = select.value;
+      selects.forEach(other => { other.value = BLEND_SEGMENT; });
+      void chrome.storage.local.set({ [BLEND_SEGMENT_KEY]: BLEND_SEGMENT }).catch(() => {});
+      if (!BLEND.data) return;
+      // The loaded rows cover every segment, so this costs no request. A report
+      // restored after the popup closed no longer has them and is loaded again.
+      if (!BLEND.raw) return void blendRun();
+      BLEND.data = blendShape(BLEND.raw);
+      blendRenderAll();
+      void blendPersist();
+    });
   });
 }
 function blendShape(raw){
@@ -6510,7 +6156,17 @@ function blendShape(raw){
       ? blendDailyMap(gaKeyTrendRows.filter(isOrganic), 0, row => row.keyEvents)
       : blendDailyMap(gaTrend.filter(isOrganic), 0, row => row.keyEvents),
     clicks: blendDailyMap(gscTrend, 0, row => row.clicks),
+    impressions: blendDailyMap(gscTrend, 0, row => row.impressions),
     calls: blendDailyMap(crTrend, 0, row => row.total_calls)
+  };
+  // No earlier key-event line: that request is split by attributed channel for
+  // this period only, and the session-scoped one would not be comparable.
+  const dailyPrev = {
+    sessions: blendDailyMap(gaTrendPrev.filter(isOrganic), 0, row => row.sessions),
+    keyEvents: gaKeyTrendRows.length ? new Map() : blendDailyMap(gaTrendPrev.filter(isOrganic), 0, row => row.keyEvents),
+    clicks: blendDailyMap(gscTrendPrev, 0, row => row.clicks),
+    impressions: blendDailyMap(gscTrendPrev, 0, row => row.impressions),
+    calls: blendDailyMap(crTrendPrev, 0, row => row.total_calls)
   };
 
   const totals = {
@@ -6546,6 +6202,7 @@ function blendShape(raw){
     prevRange: raw._prev,
     axis,
     daily,
+    dailyPrev,
     totals,
     prevTotals,
     available: {
@@ -6590,598 +6247,147 @@ function blendShape(raw){
 }
 
 /* ---------- KPI cards ---------- */
-function blendKpiCard({ src, label, value, delta, sub, empty }){
-  const meta = BLEND_SRC[src];
-  return `
-    <article class="blend-kpi ${empty ? 'is-empty' : ''}">
-      <div class="blend-kpi__top">
-        <span class="blend-kpi__src ${meta.cls}" aria-hidden="true"></span>
-        <span class="blend-kpi__label">${escapeHtml(label)}</span>
-      </div>
-      <div class="blend-kpi__value">
-        <strong>${escapeHtml(value)}</strong>
-        ${delta ? `<span class="blend-kpi__delta ${escapeHtml(delta.cls || '')}">${escapeHtml(delta.text)}</span>` : ''}
-      </div>
-      <div class="blend-kpi__sub">${sub}</div>
-    </article>
-  `;
-}
-function blendRenderKpis(model){
-  const host = $('blendKpis');
-  if (!host) return;
-  const compare = BLEND.compare;
-  const d = (curr, prev, opts) => compare ? metricDelta(curr, prev, opts) : null;
-  const totals = model.totals;
-  const prev = model.prevTotals;
-
-  const organicShare = totals.sessionsAll ? (totals.sessions / totals.sessionsAll) * 100 : 0;
-  const cvr = totals.sessions ? (totals.keyEvents / totals.sessions) * 100 : 0;
-  // The label has to describe what the number counts. When the scoped request
-  // failed the card falls back to every key event in the property, and saying
-  // "11 selected events" over that total is how the card came to disagree with
-  // the section below it.
-  const keyTotalsScoped = model.ga.keyTotalsBasis !== 'fallback';
-  const eventLabel = (keyTotalsScoped && model.ga.selectedEvents.length)
-    ? (model.ga.selectedEvents.length === 1 ? model.ga.selectedEvents[0] : `${model.ga.selectedEvents.length} selected events`)
-    : 'All key events';
-  const missedRate = totals.calls ? (totals.missed / totals.calls) * 100 : 0;
-  const ctr = totals.impressions ? (totals.clicks / totals.impressions) * 100 : 0;
-  const crSources = BLEND.filters.crSources;
-  const organicCallShare = totals.callsAll ? (totals.calls / totals.callsAll) * 100 : 0;
-  const callSub = model.available.cr
-    ? (totals.callsAll
-        ? `<b>${organicCallShare.toFixed(0)}%</b> of ${escapeHtml(formatMetricValue(totals.callsAll))} calls · missed ${missedRate.toFixed(0)}%`
-        : 'No calls in this range')
-    : 'Connect CallRail in Settings';
-
-  host.innerHTML = [
-    blendKpiCard({
-      src:'ga', label:`${model.segmentNoun} sessions`,
-      value: model.available.ga ? formatMetricValue(totals.sessions) : '—',
-      delta: model.available.ga ? d(totals.sessions, prev.sessions) : null,
-      sub: model.available.ga
-        ? `<b>${organicShare.toFixed(0)}%</b> of ${escapeHtml(formatMetricValue(totals.sessionsAll))} total sessions`
-        : 'Pick a GA4 property',
-      empty: !model.available.ga
-    }),
-    blendKpiCard({
-      src:'ga', label:'Key events',
-      // Attributed credit can be fractional under a data-driven model, which is
-      // how GA4 prints it and how the section below formats it.
-      value: model.available.ga ? formatAttributedValue(totals.keyEvents) : '—',
-      delta: model.available.ga ? d(totals.keyEvents, prev.keyEvents) : null,
-      sub: model.available.ga
-        ? `${escapeHtml(eventLabel)} · <b>${cvr.toFixed(2)}%</b> of ${escapeHtml(String(model.segmentNoun).toLowerCase())}`
-        : 'Pick a GA4 property',
-      empty: !model.available.ga
-    }),
-    blendKpiCard({
-      src:'cr', label:`${model.segmentNoun} calls`,
-      value: model.available.cr ? formatMetricValue(totals.calls) : '—',
-      delta: model.available.cr ? d(totals.calls, prev.calls) : null,
-      sub: callSub,
-      empty: !model.available.cr
-    }),
-    blendKpiCard({
-      src:'gsc', label:'Search clicks',
-      value: model.available.gsc ? formatMetricValue(totals.clicks) : '—',
-      delta: model.available.gsc ? d(totals.clicks, prev.clicks) : null,
-      sub: model.available.gsc
-        ? `<b>${escapeHtml(formatMetricValue(totals.impressions))}</b> impressions · ${ctr.toFixed(2)}% CTR`
-        : 'Pick a Search Console property',
-      empty: !model.available.gsc
-    })
-  ].join('');
-}
 
 /* ---------- interactive chart ---------- */
-const BLEND_SERIES = [
-  { key:'sessions',  label:'Organic sessions', colour:'#7f77dd' },
-  { key:'clicks',    label:'Search clicks',    colour:'#39e07a' },
-  { key:'keyEvents', label:'Key events',       colour:'#5dcaa5' },
-  { key:'calls',     label:'Calls',            colour:'#f1b84a' }
-];
-function blendRenderChart(model){
-  const host = $('blendChart');
-  if (!host) return;
-  const axis = model.axis;
-  const active = BLEND_SERIES.filter(series => {
-    const map = model.daily[series.key];
-    return map && map.size && BLEND.series[series.key];
-  });
-  const anyData = BLEND_SERIES.some(series => model.daily[series.key]?.size);
-  if (!anyData || axis.length < 2){
-    host.classList.add('hidden');
-    return;
-  }
-  host.classList.remove('hidden');
-
-  const W = 700, H = 180, PAD_L = 6, PAD_R = 6, PAD_T = 12, PAD_B = 22;
-  const plotW = W - PAD_L - PAD_R;
-  const plotH = H - PAD_T - PAD_B;
-  const x = index => PAD_L + (index * plotW / Math.max(1, axis.length - 1));
-
-  const paths = active.map(series => {
-    const values = axis.map(date => Number(model.daily[series.key].get(date) || 0));
-    const max = Math.max(1, ...values);
-    const y = value => PAD_T + plotH * (1 - (value / max));
-    const d = values.map((value, index) => `${index ? 'L' : 'M'}${x(index).toFixed(1)} ${y(value).toFixed(1)}`).join(' ');
-    return `<path d="${d}" fill="none" stroke="${series.colour}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity=".95"></path>`;
-  }).join('');
-
-  const gridlines = [0, 0.5, 1].map(fraction => {
-    const y = PAD_T + plotH * fraction;
-    return `<line x1="${PAD_L}" y1="${y}" x2="${W - PAD_R}" y2="${y}" stroke="rgba(255,255,255,.06)" stroke-width="1"></line>`;
-  }).join('');
-
-  const tickEvery = Math.max(1, Math.ceil(axis.length / 6));
-  const ticks = axis.map((date, index) => {
-    if (index % tickEvery !== 0 && index !== axis.length - 1) return '';
-    return `<text x="${x(index).toFixed(1)}" y="${H - 6}" fill="rgba(136,168,150,.6)" font-size="10" text-anchor="middle">${escapeHtml(date.slice(5))}</text>`;
-  }).join('');
-
-  host.innerHTML = `
-    <div class="blend-chart-head">
-      <div>
-        <div class="blend-chart-title">Daily trend</div>
-        <div class="blend-chart-note">Each line is scaled to its own peak so shapes can be compared. Hover for exact values.</div>
-      </div>
-      <div class="blend-legend-toggles">
-        ${BLEND_SERIES.filter(series => model.daily[series.key]?.size).map(series => `
-          <button type="button" class="blend-legend-btn ${BLEND.series[series.key] ? 'is-on' : ''}" data-blend-series="${escapeHtml(series.key)}">
-            <i style="background:${series.colour}"></i>${escapeHtml(series.label)}
-          </button>
-        `).join('')}
-      </div>
-    </div>
-    <div class="blend-plot" id="blendPlot">
-      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Daily trend across connected sources">
-        ${gridlines}
-        ${paths}
-        ${ticks}
-        <line id="blendCursor" x1="0" y1="${PAD_T}" x2="0" y2="${PAD_T + plotH}" stroke="rgba(255,255,255,.25)" stroke-width="1" opacity="0"></line>
-        <rect class="blend-plot__hit" x="0" y="0" width="${W}" height="${H}" id="blendHit"></rect>
-      </svg>
-      <div class="blend-tip hidden" id="blendTip"></div>
-    </div>
-  `;
-  blendBindChart(model, { W, PAD_L, plotW, axis });
-}
-function blendBindChart(model, geo){
-  const plot = $('blendPlot');
-  const hit = $('blendHit');
-  const tip = $('blendTip');
-  const cursor = $('blendCursor');
-  if (!plot || !hit || !tip) return;
-
-  const move = event => {
-    const rect = plot.getBoundingClientRect();
-    if (!rect.width) return;
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    const svgX = ratio * geo.W;
-    const step = geo.plotW / Math.max(1, geo.axis.length - 1);
-    const index = Math.min(geo.axis.length - 1, Math.max(0, Math.round((svgX - geo.PAD_L) / step)));
-    const date = geo.axis[index];
-    const rows = BLEND_SERIES
-      .filter(series => model.daily[series.key]?.size && BLEND.series[series.key])
-      .map(series => `<div class="blend-tip__row"><span><i style="background:${series.colour}"></i>${escapeHtml(series.label)}</span><strong>${escapeHtml(formatMetricValue(model.daily[series.key].get(date) || 0))}</strong></div>`)
-      .join('');
-    if (!rows){
-      tip.classList.add('hidden');
-      return;
-    }
-    tip.innerHTML = `<div class="blend-tip__date">${escapeHtml(date)}</div>${rows}`;
-    tip.classList.remove('hidden');
-    const left = geo.PAD_L + index * step;
-    tip.style.left = `${(left / geo.W) * 100}%`;
-    tip.style.top = `${rect.height * 0.62}px`;
-    if (cursor){
-      cursor.setAttribute('x1', left);
-      cursor.setAttribute('x2', left);
-      cursor.setAttribute('opacity', '1');
-    }
-  };
-  hit.addEventListener('mousemove', move);
-  hit.addEventListener('mouseleave', () => {
-    tip.classList.add('hidden');
-    if (cursor) cursor.setAttribute('opacity', '0');
-  });
-}
 
 /* ---------- section rendering ---------- */
-function blendSortRows(rows, sort){
-  const dir = sort.dir < 0 ? -1 : 1;
-  return rows.slice().sort((a, b) => {
-    const av = a[sort.col];
-    const bv = b[sort.col];
-    if (typeof av === 'string' || typeof bv === 'string'){
-      return String(av || '').localeCompare(String(bv || '')) * dir;
-    }
-    return ((Number(av) || 0) - (Number(bv) || 0)) * dir;
-  });
+const BLEND_GA_DIMS = [
+  ['sessionDefaultChannelGroup', 'Channel'], ['landingPagePlusQueryString', 'Landing page'],
+  ['country', 'Country'], ['deviceCategory', 'Device'], ['sessionSourceMedium', 'Source / medium']
+];
+const blendPicker = (filter, options, label='By') => `<label>${label}<select data-blend-filter="${filter}">${optionTags(options, BLEND.filters[filter])}</select></label>`;
+function blendTrafficTab(model, compare){
+  const name = (BLEND_GA_DIMS.find(item => item[0] === BLEND.filters.gaDim) || BLEND_GA_DIMS[0])[1];
+  const values = row => ({ sessions:Number(row.sessions || 0), keyEvents:Number(row.keyEvents || 0), cvr: row.sessions ? row.keyEvents / row.sessions : null });
+  return { key:'traffic', label:'Traffic', heading:name, noun:'rows', primary:'sessions', colour:SRC_COLOUR.ga,
+    columns:[COLUMN.sessions, COLUMN.keyEvents, COLUMN.cvr],
+    rows: model.available.ga ? pairRows(model.ga.breakdown, model.ga.breakdownPrev, { cap:300, compare, values }) : [],
+    controls: blendPicker('gaDim', BLEND_GA_DIMS),
+    note: model.available.ga ? 'All traffic, not only the segment chosen above.' : '',
+    emptyTitle: model.available.ga ? 'No sessions in this range' : 'GA4 is not connected',
+    emptyText: model.available.ga ? 'Try a longer date range.' : (model.errors.ga || 'Choose a GA4 property under Sources, then run the report.') };
 }
-function blendHeadCell(label, col, sort, numeric=true){
-  const isSorted = sort.col === col;
-  const caret = isSorted ? (sort.dir < 0 ? '▾' : '▴') : '';
-  return `<th class="${numeric ? 'num' : ''} ${isSorted ? 'is-sorted' : ''}" data-blend-sort="${escapeHtml(col)}">${escapeHtml(label)}${caret ? `<span class="sort-caret">${caret}</span>` : ''}</th>`;
-}
-function blendDeltaTag(curr, prev){
-  if (!BLEND.compare || prev == null) return '';
-  const delta = Number(curr || 0) - Number(prev || 0);
-  if (!Number.isFinite(delta) || Math.abs(delta) < 1) return '';
-  return `<span class="blend-delta ${delta > 0 ? 'up' : 'down'}">${delta > 0 ? '+' : '−'}${escapeHtml(formatMetricValue(Math.abs(delta)))}</span>`;
-}
-function blendBar(value, max, cls=''){
-  const width = max ? Math.max(2, Math.round((Number(value || 0) / max) * 100)) : 0;
-  return `<span class="blend-cellbar ${cls}" style="width:${width}%"></span>`;
-}
-function blendSectionShell({ src, title, subtitle, filters, body, id }){
-  const meta = BLEND_SRC[src];
-  return `
-    <section class="blend-section" data-blend-section="${escapeHtml(id)}">
-      <div class="blend-section__head">
-        <div class="blend-section__title">
-          <i style="background:${meta.colour}" aria-hidden="true"></i>
-          <div>
-            <strong>${escapeHtml(title)}</strong><br>
-            <span>${escapeHtml(subtitle)}</span>
-          </div>
-        </div>
-        <div class="blend-filters">${filters}</div>
-      </div>
-      ${body}
-    </section>
-  `;
-}
-function blendNoData(title, hint){
-  return `<div class="blend-empty"><b>${escapeHtml(title)}</b>${escapeHtml(hint)}</div>`;
-}
-function blendGaOverviewSection(model){
-  const dimOptions = [
-    ['sessionDefaultChannelGroup', 'Channel'],
-    ['landingPagePlusQueryString', 'Landing page'],
-    ['country', 'Country'],
-    ['deviceCategory', 'Device'],
-    ['sessionSourceMedium', 'Source / medium']
-  ];
-  const filters = `
-    <select data-blend-filter="gaDim" title="Break down by">
-      ${dimOptions.map(([value, label]) => `<option value="${value}" ${BLEND.filters.gaDim === value ? 'selected' : ''}>${label}</option>`).join('')}
-    </select>
-    <input type="search" data-blend-filter="gaSearch" placeholder="Filter rows" value="${escapeHtml(BLEND.filters.gaSearch)}" />
-  `;
-  if (!model.available.ga){
-    return blendSectionShell({
-      src:'ga', id:'gaOverview', title:'GA4 · Overview', subtitle:'Sessions and conversions',
-      filters,
-      body: blendNoData('GA4 not connected', model.errors.ga || 'Open the Google Analytics tab and pick a property, then run the report again.')
-    });
-  }
-  const prevMap = new Map(model.ga.breakdownPrev.map(row => [row.key, row]));
-  let rows = model.ga.breakdown.map(row => ({
-    key: row.key,
-    sessions: row.sessions,
-    keyEvents: row.keyEvents,
-    cvr: row.sessions ? row.keyEvents / row.sessions : 0,
-    prevSessions: prevMap.get(row.key)?.sessions ?? null
-  }));
-  const search = BLEND.filters.gaSearch.trim().toLowerCase();
-  if (search) rows = rows.filter(row => row.key.toLowerCase().includes(search));
-  rows = blendSortRows(rows, BLEND.filters.gaSort);
-  const shown = rows.slice(0, BLEND.filters.rows);
-  const max = Math.max(1, ...shown.map(row => row.sessions));
-  const sort = BLEND.filters.gaSort;
-
-  if (!shown.length){
-    return blendSectionShell({
-      src:'ga', id:'gaOverview', title:'GA4 · Overview', subtitle:'Sessions and conversions', filters,
-      body: blendNoData('No rows match', 'Clear the filter or widen the date range.')
-    });
-  }
-  return blendSectionShell({
-    src:'ga', id:'gaOverview',
-    title:'GA4 · Overview',
-    subtitle:`${formatMetricValue(rows.length)} rows by ${(dimOptions.find(item => item[0] === BLEND.filters.gaDim) || [,'dimension'])[1].toLowerCase()}`,
-    filters,
-    body:`
-      <div class="blend-table-shell">
-        <table class="blend-table">
-          <thead><tr>
-            ${blendHeadCell('Name', 'key', sort, false)}
-            ${blendHeadCell('Sessions', 'sessions', sort)}
-            ${blendHeadCell('Key events', 'keyEvents', sort)}
-            ${blendHeadCell('CVR', 'cvr', sort)}
-          </tr></thead>
-          <tbody>
-            <tr class="is-total">
-              <td>All rows</td>
-              <td class="num">${escapeHtml(formatMetricValue(blendSum(rows, 'sessions')))}</td>
-              <td class="num">${escapeHtml(formatMetricValue(blendSum(rows, 'keyEvents')))}</td>
-              <td class="num">${blendSum(rows, 'sessions') ? ((blendSum(rows, 'keyEvents') / blendSum(rows, 'sessions')) * 100).toFixed(2) : '0.00'}%</td>
-            </tr>
-            ${shown.map(row => `
-              <tr>
-                <td><span class="blend-name" title="${escapeHtml(row.key)}">${escapeHtml(row.key || '—')}</span></td>
-                <td class="num">${escapeHtml(formatMetricValue(row.sessions))}${blendDeltaTag(row.sessions, row.prevSessions)}${blendBar(row.sessions, max, 'ga')}</td>
-                <td class="num">${escapeHtml(formatMetricValue(row.keyEvents))}</td>
-                <td class="num">${(row.cvr * 100).toFixed(2)}%</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-        ${rows.length > shown.length ? `<div class="blend-more">Showing top ${shown.length} of ${formatMetricValue(rows.length)} rows.</div>` : ''}
-      </div>
-    `
-  });
-}
-function blendGaEventsSection(model){
-  const selected = model.ga.selectedEvents;
-  const filters = `<input type="search" data-blend-filter="keySearch" placeholder="Filter events" value="${escapeHtml(BLEND.filters.keySearch || '')}" />`;
-  if (!model.available.ga){
-    return blendSectionShell({
-      src:'ga', id:'gaEvents', title:'GA4 · Key events', subtitle:'Conversion events', filters,
-      body: blendNoData('GA4 not connected', 'Pick a GA4 property in the Google Analytics tab.')
-    });
-  }
-  const prevMap = new Map(model.ga.eventsPrev.map(row => [row.key, row]));
-  const channelSel = BLEND.filters.keyChannels;
-  const channelActive = !!(channelSel && channelSel.size);
-  const attributedChannels = model.ga.byChannelAttributed !== false;
-  // With a channel filter on, totals must come from the event x channel report
-  // rather than the event totals, or the numbers would ignore the filter.
-  let rows;
-  if (channelActive){
+function blendEventsTab(model, compare){
+  const selected = BLEND.filters.keyChannels;
+  const filtered = !!selected?.size;
+  const attributed = model.ga.byChannelAttributed !== false;
+  let source = model.ga.events, before = model.ga.eventsPrev;
+  if (filtered){
+    // With a channel filter on, totals must come from the event x channel report
+    // rather than the event totals, or the numbers would ignore the filter.
     const byEvent = new Map();
     (model.ga.byChannel || []).forEach(row => {
-      const eventName = row.dims?.[0] || '';
-      const channel = row.dims?.[1] || '';
-      if (!eventName || !channelSel.has(channel)) return;
-      const entry = byEvent.get(eventName) || { key:eventName, keyEvents:0, eventCount:null };
+      const [event, channel] = row.dims || [];
+      if (!event || !selected.has(channel || '')) return;
+      const entry = byEvent.get(event) || { key:event, keyEvents:0, eventCount: attributed ? null : 0 };
       entry.keyEvents += row.keyEvents;
       // Event count is not served alongside an attributed channel, so it stays
-      // null rather than summing to a misleading zero.
-      if (!attributedChannels) entry.eventCount = Number(entry.eventCount || 0) + row.eventCount;
-      byEvent.set(eventName, entry);
+      // empty rather than summing to a misleading zero.
+      if (!attributed) entry.eventCount += row.eventCount;
+      byEvent.set(event, entry);
     });
-    rows = Array.from(byEvent.values()).map(row => Object.assign(row, { prev:null }));
-  }else{
-    rows = model.ga.events.map(row => ({
-      key: row.key,
-      keyEvents: row.keyEvents,
-      eventCount: row.eventCount,
-      prev: prevMap.get(row.key)?.keyEvents ?? null
-    }));
+    source = Array.from(byEvent.values());
+    before = [];
   }
-  const search = (BLEND.filters.keySearch || '').trim().toLowerCase();
-  if (search) rows = rows.filter(row => row.key.toLowerCase().includes(search));
-  rows = blendSortRows(rows, BLEND.filters.keySort);
-  if (!rows.length){
-    return blendSectionShell({
-      src:'ga', id:'gaEvents', title:'GA4 · Key events', subtitle:'Conversion events', filters,
-      body: blendNoData('No key events recorded', selected.length
-        ? 'The selected events did not fire in this range. Try widening the date range or changing the selection in the Google Analytics tab.'
-        : 'This property has no key events in this range.')
-    });
-  }
-  const max = Math.max(1, ...rows.map(row => row.keyEvents));
-  const sort = BLEND.filters.keySort;
-  return blendSectionShell({
-    src:'ga', id:'gaEvents',
-    title:'GA4 · Key events',
-    subtitle: selected.length ? `${selected.length} of the property's key events selected` : 'All key events',
-    filters,
-    body:`
-      ${blendChannelChips(model)}
-      ${model.ga.byChannelError
-        ? `<div class="blend-hint">GA4 would not serve the attributed channel split for this property, so these channels are session-scoped and will not match Advertising → Key event performance.</div>`
-        : `<div class="blend-hint">Channels are credited the way Advertising → Key event performance does it, by primary channel group under the property's attribution model — not the session channel used by Traffic acquisition.</div>`}
-      ${channelActive ? `<div class="blend-hint">Filtered to ${escapeHtml(Array.from(channelSel).join(', '))}. Period comparison is unavailable while a channel filter is active.</div>` : ''}
-      <div class="blend-table-shell">
-        <table class="blend-table">
-          <thead><tr>
-            ${blendHeadCell('Event', 'key', sort, false)}
-            ${blendHeadCell('Key events', 'keyEvents', sort)}
-            ${blendHeadCell('Event count', 'eventCount', sort)}
-          </tr></thead>
-          <tbody>
-            ${rows.map(row => `
-              <tr>
-                <td><span class="blend-name" title="${escapeHtml(row.key)}">${escapeHtml(row.key || '—')}</span></td>
-                <td class="num">${escapeHtml(formatAttributedValue(row.keyEvents))}${blendDeltaTag(row.keyEvents, row.prev)}${blendBar(row.keyEvents, max, 'ga')}</td>
-                <td class="num">${row.eventCount == null ? '—' : escapeHtml(formatMetricValue(row.eventCount))}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      </div>
-    `
-  });
+  const channels = blendChannelOptions(model);
+  const chips = channels.length ? `<div class="rk-chips" role="group" aria-label="Channels">${channels.map(name => {
+    const on = !filtered || selected.has(name);
+    return `<button type="button" data-blend-channel="${escapeHtml(name)}" aria-pressed="${on}" class="${on ? 'is-on' : ''}">${escapeHtml(name)}</button>`;
+  }).join('')}</div>` : '';
+  const basis = model.ga.byChannelError
+    ? 'GA4 would not serve the attributed channel split for this property, so channels here are session-scoped.'
+    : 'Channels are credited the way Advertising → Key event performance does it.';
+  return { key:'events', label:'Key events', heading:'Event', noun:'events', primary:'keyEvents', colour:SRC_COLOUR.ga,
+    columns:[COLUMN.keyEvents, { key:'eventCount', label:'Event count', format:FMT.count }],
+    rows: model.available.ga ? pairRows(source, before, { compare: compare && !filtered,
+      values: row => ({ keyEvents:Number(row.keyEvents || 0), eventCount: row.eventCount === null ? null : Number(row.eventCount || 0) }) }) : [],
+    controls: model.available.ga ? chips : '',
+    note: !model.available.ga ? '' : filtered ? `${basis} Comparison is unavailable while channels are filtered.` : basis,
+    emptyTitle: model.available.ga ? 'No key events recorded' : 'GA4 is not connected',
+    emptyText: model.available.ga ? 'The selected events did not fire in this range. Widen the dates or change the events under Sources.' : 'Choose a GA4 property under Sources, then run the report.' };
 }
-function blendCrSection(model){
-  const groupOptions = [
-    ['source', 'Source'],
-    ['campaign', 'Campaign'],
-    ['keywords', 'Keywords'],
-    ['referrer', 'Referrer'],
-    ['landing_page', 'Landing page']
-  ];
-  const filters = `
-    <select data-blend-filter="crGroup" title="Group calls by">
-      ${groupOptions.map(([value, label]) => `<option value="${value}" ${BLEND.filters.crGroup === value ? 'selected' : ''}>${label}</option>`).join('')}
-    </select>
-  `;
-  if (!model.available.cr){
-    return blendSectionShell({
-      src:'cr', id:'callrail', title:'CallRail · Calls', subtitle:'Call attribution', filters,
-      body: blendNoData('CallRail not connected', model.errors.cr || 'Add your API key in Settings and pick an account, then run the report again.')
-    });
-  }
-  const all = model.cr.breakdown;
-  if (!all.length){
-    return blendSectionShell({
-      src:'cr', id:'callrail', title:'CallRail · Calls', subtitle:'Call attribution', filters,
-      body: blendNoData('No calls in this range', 'Try a longer date range, or check the company selection in the CallRail tab.')
-    });
-  }
-  const selected = BLEND.filters.crSources;
-  const isOn = key => !selected || !selected.size || selected.has(key);
-  const chips = all.slice(0, 12).map(row => `
-    <button type="button" class="blend-chip ${isOn(row.key) ? 'is-on' : ''}" data-blend-source="${escapeHtml(row.key)}">
-      <span>${escapeHtml(row.key || 'Unattributed')}</span>
-      <span class="blend-chip__n">${escapeHtml(formatMetricValue(row.total_calls))}</span>
-    </button>
-  `).join('');
-
-  const prevMap = new Map(model.cr.breakdownPrev.map(row => [row.key, row]));
-  let rows = all.filter(row => isOn(row.key)).map(row => ({
-    key: row.key,
-    total_calls: row.total_calls,
-    answered_calls: row.answered_calls,
-    missed_calls: row.missed_calls,
-    first_time_callers: row.first_time_callers,
-    missedRate: row.total_calls ? row.missed_calls / row.total_calls : 0,
-    duration: row.formatted_average_duration || formatDurationShort(row.average_duration),
-    prev: prevMap.get(row.key)?.total_calls ?? null
-  }));
-  rows = blendSortRows(rows, BLEND.filters.crSort);
-  const shown = rows.slice(0, BLEND.filters.rows);
-  const max = Math.max(1, ...shown.map(row => row.total_calls));
-  const sort = BLEND.filters.crSort;
-
-  return blendSectionShell({
-    src:'cr', id:'callrail',
-    title:'CallRail · Calls',
-    subtitle:`${formatMetricValue(rows.length)} of ${formatMetricValue(all.length)} ${BLEND.filters.crGroup.replace('_', ' ')} rows`,
-    filters,
-    body:`
-      <div class="blend-chiprow">${chips}${all.length > 12 ? `<span class="blend-chip" style="cursor:default">+${all.length - 12} more</span>` : ''}</div>
-      <div class="blend-table-shell">
-        <table class="blend-table">
-          <thead><tr>
-            ${blendHeadCell('Name', 'key', sort, false)}
-            ${blendHeadCell('Calls', 'total_calls', sort)}
-            ${blendHeadCell('Answered', 'answered_calls', sort)}
-            ${blendHeadCell('Missed %', 'missedRate', sort)}
-            ${blendHeadCell('First-time', 'first_time_callers', sort)}
-          </tr></thead>
-          <tbody>
-            <tr class="is-total">
-              <td>Selected sources</td>
-              <td class="num">${escapeHtml(formatMetricValue(blendSum(rows, 'total_calls')))}</td>
-              <td class="num">${escapeHtml(formatMetricValue(blendSum(rows, 'answered_calls')))}</td>
-              <td class="num">${blendSum(rows, 'total_calls') ? ((blendSum(rows, 'missed_calls') / blendSum(rows, 'total_calls')) * 100).toFixed(0) : '0'}%</td>
-              <td class="num">${escapeHtml(formatMetricValue(blendSum(rows, 'first_time_callers')))}</td>
-            </tr>
-            ${shown.map(row => `
-              <tr>
-                <td><span class="blend-name" title="${escapeHtml(row.key)}">${escapeHtml(row.key || 'Unattributed')}</span></td>
-                <td class="num">${escapeHtml(formatMetricValue(row.total_calls))}${blendDeltaTag(row.total_calls, row.prev)}${blendBar(row.total_calls, max, 'cr')}</td>
-                <td class="num">${escapeHtml(formatMetricValue(row.answered_calls))}</td>
-                <td class="num">${(row.missedRate * 100).toFixed(0)}%</td>
-                <td class="num">${escapeHtml(formatMetricValue(row.first_time_callers))}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-        ${rows.length > shown.length ? `<div class="blend-more">Showing top ${shown.length} of ${formatMetricValue(rows.length)} rows.</div>` : ''}
-      </div>
-    `
-  });
+function blendCallsTab(model, compare){
+  const group = CR_GROUPS.find(item => item.key === BLEND.filters.crGroup) || CR_GROUPS[0];
+  return { key:'calls', label:'Calls', heading:group.label, noun:'rows', primary:'total_calls', colour:SRC_COLOUR.cr,
+    columns:[COLUMN.calls, COLUMN.answered, COLUMN.missedRate, COLUMN.firstTime],
+    rows: model.available.cr ? pairRows(model.cr.breakdown, model.cr.breakdownPrev, { compare, values:crValues, label: row => row.key || 'Unattributed' }) : [],
+    controls: blendPicker('crGroup', CR_GROUPS.map(item => [item.key, item.label])),
+    emptyTitle: model.available.cr ? 'No calls in this range' : 'CallRail is not connected',
+    emptyText: model.available.cr ? 'Try a longer date range, or check the company under Sources.' : (model.errors.cr || 'Add your API key in Settings, then choose an account under Sources.') };
 }
-function blendGscSection(model){
-  const filters = `
-    <select data-blend-filter="gscDim" title="Break down by">
-      <option value="page" ${BLEND.filters.gscDim === 'page' ? 'selected' : ''}>Page</option>
-      <option value="query" ${BLEND.filters.gscDim === 'query' ? 'selected' : ''}>Query</option>
-      <option value="country" ${BLEND.filters.gscDim === 'country' ? 'selected' : ''}>Country</option>
-      <option value="device" ${BLEND.filters.gscDim === 'device' ? 'selected' : ''}>Device</option>
-    </select>
-    <input type="search" data-blend-filter="gscSearch" placeholder="Filter rows" value="${escapeHtml(BLEND.filters.gscSearch)}" />
-  `;
-  if (!model.available.gsc){
-    return blendSectionShell({
-      src:'gsc', id:'gsc', title:'Search Console · Performance', subtitle:'Clicks and impressions', filters,
-      body: blendNoData('Search Console not connected', model.errors.gsc || 'Pick a property at the top of the panel, then run the report again.')
-    });
-  }
-  const prevMap = new Map(model.gsc.breakdownPrev.map(row => [row.key, row]));
-  let rows = model.gsc.breakdown.map(row => ({
-    key: row.key,
-    clicks: row.clicks,
-    impressions: row.impressions,
-    ctr: row.ctr,
-    position: row.position,
-    prev: prevMap.get(row.key)?.clicks ?? null
-  }));
-  const search = BLEND.filters.gscSearch.trim().toLowerCase();
-  if (search) rows = rows.filter(row => row.key.toLowerCase().includes(search));
-  rows = blendSortRows(rows, BLEND.filters.gscSort);
-  const shown = rows.slice(0, BLEND.filters.rows);
-  if (!shown.length){
-    return blendSectionShell({
-      src:'gsc', id:'gsc', title:'Search Console · Performance', subtitle:'Clicks and impressions', filters,
-      body: blendNoData('No rows match', 'Clear the filter or widen the date range.')
-    });
-  }
-  const max = Math.max(1, ...shown.map(row => row.clicks));
-  const sort = BLEND.filters.gscSort;
-  const totalClicks = blendSum(rows, 'clicks');
-  const totalImpr = blendSum(rows, 'impressions');
-  return blendSectionShell({
-    src:'gsc', id:'gsc',
-    title:'Search Console · Performance',
-    subtitle:`${formatMetricValue(rows.length)} rows by ${BLEND.filters.gscDim}`,
-    filters,
-    body:`
-      <div class="blend-table-shell">
-        <table class="blend-table">
-          <thead><tr>
-            ${blendHeadCell('Name', 'key', sort, false)}
-            ${blendHeadCell('Clicks', 'clicks', sort)}
-            ${blendHeadCell('Impressions', 'impressions', sort)}
-            ${blendHeadCell('CTR', 'ctr', sort)}
-            ${blendHeadCell('Position', 'position', sort)}
-          </tr></thead>
-          <tbody>
-            <tr class="is-total">
-              <td>All rows</td>
-              <td class="num">${escapeHtml(formatMetricValue(totalClicks))}</td>
-              <td class="num">${escapeHtml(formatMetricValue(totalImpr))}</td>
-              <td class="num">${totalImpr ? ((totalClicks / totalImpr) * 100).toFixed(2) : '0.00'}%</td>
-              <td class="num">—</td>
-            </tr>
-            ${shown.map(row => `
-              <tr>
-                <td><span class="blend-name" title="${escapeHtml(row.key)}">${escapeHtml(row.key || '—')}</span></td>
-                <td class="num">${escapeHtml(formatMetricValue(row.clicks))}${blendDeltaTag(row.clicks, row.prev)}${blendBar(row.clicks, max)}</td>
-                <td class="num">${escapeHtml(formatMetricValue(row.impressions))}</td>
-                <td class="num">${(row.ctr * 100).toFixed(2)}%</td>
-                <td class="num">${row.position ? row.position.toFixed(1) : '—'}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-        ${rows.length > shown.length ? `<div class="blend-more">Showing top ${shown.length} of ${formatMetricValue(rows.length)} rows.</div>` : ''}
-      </div>
-    `
-  });
+function blendSearchTab(model, compare){
+  const tab = gscTab(BLEND.filters.gscDim, model.available.gsc ? model.gsc.breakdown : [], model.gsc.breakdownPrev, compare);
+  return Object.assign(tab, { key:'search', label:'Search', count:undefined,
+    controls: blendPicker('gscDim', [['page', 'Page'], ['query', 'Query'], ['country', 'Country'], ['device', 'Device']]) },
+    model.available.gsc ? {} : { emptyTitle:'Search Console is not connected', emptyText: model.errors.gsc || 'Choose a property under Sources, then run the report.' });
 }
-function blendRenderSections(model){
-  const host = $('blendSections');
-  if (!host) return;
-  host.innerHTML = [
-    blendGaOverviewSection(model),
-    blendGaEventsSection(model),
-    blendCrSection(model),
-    blendGscSection(model)
-  ].join('');
+function blendInsight(model, compare){
+  const t = model.totals, p = model.prevTotals;
+  const noun = model.segment === 'all' ? 'Sessions' : `${model.segmentNoun} sessions`;
+  if (!model.available.ga){
+    if (model.available.gsc) return perfInsight(t, compare ? p : null, 'Your site');
+    return { tone:'neutral', text:`${FMT.count(t.calls)} calls came in.` };
+  }
+  if (!compare || !p.sessions) return { tone:'neutral', text:`${FMT.count(t.sessions)} ${noun.charAt(0).toLowerCase()}${noun.slice(1)} led to ${FMT.credit(t.keyEvents)} key events.` };
+  const events = (t.keyEvents - p.keyEvents) / (p.keyEvents || 1), sessions = (t.sessions - p.sessions) / p.sessions;
+  const joined = Math.sign(Math.round(events * 50)) * Math.sign(Math.round(sessions * 50)) < 0 ? 'but' : 'and';
+  const second = changePhrase('key events', t.keyEvents, p.keyEvents);
+  return { tone: toneOf(p.keyEvents ? t.keyEvents : t.sessions, p.keyEvents || p.sessions), text:`${changePhrase(noun, t.sessions, p.sessions)}${second ? `, ${joined} ${second}` : ''}.` };
 }
 function blendRenderAll(){
   const model = BLEND.data;
-  if (!model) return;
-  blendRenderKpis(model);
-  blendRenderChart(model);
-  blendRenderSections(model);
+  const host = $('blendSections');
+  if (!model || !host) return;
+  const compare = BLEND.compare && !!model.prevRange;
+  const t = model.totals, p = model.prevTotals;
+  const prevAxis = compare ? blendDateAxis(model.prevRange) : [];
+  const line = (key, label, colour, format=FMT.count) => ({ label, colour, format, axisFormat:compactAxis,
+    values: alignDaily(model.daily[key], model.axis),
+    prev: compare && model.dailyPrev?.[key]?.size ? alignDaily(model.dailyPrev[key], model.axis.map((_, i) => prevAxis[i])) : null });
+  const all = {
+    impressions: line('impressions', 'Impressions', SRC_COLOUR.gsc), clicks: line('clicks', 'Search clicks', SRC_COLOUR.gsc),
+    sessions: line('sessions', model.segment === 'all' ? 'Sessions' : `${model.segmentNoun} sessions`, SRC_COLOUR.ga),
+    keyEvents: line('keyEvents', 'Key events', SRC_COLOUR.ga, FMT.credit),
+    calls: line('calls', model.segment === 'all' ? 'Calls' : 'Calls from every source', SRC_COLOUR.cr)
+  };
+  const series = Object.fromEntries(Object.entries(all).filter(([key]) => model.daily[key]?.size));
+  const share = (part, whole) => whole ? `${(part / whole * 100).toFixed(part / whole < 0.1 ? 1 : 0)}%` : '0%';
+  const tile = (key, src, label, sub, format=FMT.count) => model.available[src]
+    ? { key, label, value:format(t[key]), colour:SRC_COLOUR[src], sub, spark: series[key]?.values,
+        delta: compare ? KIT.change(t[key], p[key]) : null, was: compare ? format(p[key]) : '' }
+    : { key, label, value:'—', colour:SRC_COLOUR[src], off:true, sub: src === 'cr' ? 'Connect CallRail in Settings' : src === 'ga' ? 'Choose a GA4 property' : 'Choose a property', nav: src === 'cr' ? 'navSettings' : '' };
+  // The label has to describe what the number counts: when the scoped request
+  // failed the figure covers every key event, not the selected ones.
+  const scoped = model.ga.keyTotalsBasis !== 'fallback' && model.ga.selectedEvents.length;
+  const prefix = model.segment === 'all' ? '' : `${model.segmentNoun} `;
+  const tabs = [blendTrafficTab(model, compare), blendEventsTab(model, compare), blendCallsTab(model, compare), blendSearchTab(model, compare)];
+  const lead = model.available.ga ? [tabs[0], COLUMN.sessions] : model.available.gsc ? [tabs[3], COLUMN.clicks] : [tabs[2], COLUMN.calls];
+  KIT.render(host, {
+    id:'blend', flow:true, metric: series.sessions ? 'sessions' : series.clicks ? 'clicks' : 'calls',
+    file:`blended-${model.range.start}-${model.range.end}`,
+    context: periodText(model.range, compare && model.prevRange),
+    insight: blendInsight(model, compare),
+    highlights: topMoves(lead[0].key, lead[0].rows, lead[1]),
+    tiles: [
+      tile('impressions', 'gsc', 'Impressions', 'in Google Search'),
+      tile('clicks', 'gsc', 'Search clicks', `${share(t.clicks, t.impressions)} of impressions`),
+      tile('sessions', 'ga', `${prefix}sessions`.replace(/^s/, 'S'), model.segment === 'all' ? 'all traffic' : `${share(t.sessions, t.sessionsAll)} of all sessions`),
+      tile('keyEvents', 'ga', 'Key events', `${share(t.keyEvents, t.sessions)} of sessions${scoped ? '' : ' · all events'}`, FMT.credit),
+      // CallRail's daily figures cover every source, so a card about one kind of
+      // traffic leaves its line out. The chart shows it under its own name.
+      Object.assign(tile('calls', 'cr', `${prefix}calls`.replace(/^c/, 'C'), t.calls ? `${share(t.missed, t.calls)} missed` : 'none in this range'),
+        model.segment === 'all' ? {} : { spark:null })
+    ],
+    chart: { axis:model.axis, series },
+    explorer: { tabs }
+  });
+}
+// The four tabs share one card, so a filter inside it redraws the report.
+function blendRenderSourceSummary(state){
+  const sources = [['gsc', state.gsc.on], ['ga', state.ga.on], ['cr', state.cr.on]];
+  const on = sources.filter(([, connected]) => connected).length;
+  if ($('blendSourceDots')) $('blendSourceDots').innerHTML = sources.map(([key, connected]) => `<i class="${connected ? 'is-on' : ''}" style="--c:${SRC_COLOUR[key]}"></i>`).join('');
+  if ($('blendSourceCount')) $('blendSourceCount').textContent = on ? `${on} of 3 sources` : 'Choose sources';
 }
 
 /* ---------- Command Centre inline source selectors ---------- */
@@ -7208,6 +6414,7 @@ function blendRenderSelectors(){
   const host = $('blendSources');
   if (!host) return;
   const state = blendConnectorState();
+  blendRenderSourceSummary(state);
 
   const siteOptions = Array.from($('sites')?.options || []).map(option => ({
     value: option.value,
@@ -7225,7 +6432,7 @@ function blendRenderSelectors(){
   const selectedEvents = new Set(state.ga.keyEvents || []);
   const activeCount = selectedEvents.size || events.length;
 
-  host.innerHTML = `
+  redraw(host, `
     <div class="blend-src-grid">
       ${blendSourceField({ id:'blendSite', src:'gsc', label:'Search Console', options:siteOptions,
         current:$('sites')?.value || '', disabled:!siteOptions.length,
@@ -7262,14 +6469,15 @@ function blendRenderSelectors(){
         </div>
       </details>
     ` : ''}
-  `;
+  `);
 }
 async function blendApplySite(value){
   const select = $('sites');
   if (!select) return;
+  if (value) return setSelectedSite(value, 'manual');
   select.value = value;
-  try { syncSitePickerLabel?.(); } catch(_){}
-  try { updatePropertyContext?.(); } catch(_){}
+  syncSitePickerLabel();
+  setEnabled();
 }
 async function blendApplyGaProperty(value){
   if (typeof gaSetSelectedProperty === 'function'){
@@ -7336,21 +6544,6 @@ function blendChannelOptions(model){
   if (!set.size) (model?.ga?.channels || []).forEach(name => { if (name) set.add(name); });
   return Array.from(set).sort();
 }
-function blendChannelChips(model){
-  const options = blendChannelOptions(model);
-  if (!options.length) return '';
-  const selected = BLEND.filters.keyChannels;
-  const isOn = name => !selected || !selected.size || selected.has(name);
-  return `
-    <div class="blend-chiprow blend-chiprow--tight">
-      ${options.map(name => `
-        <button type="button" class="blend-chip ${isOn(name) ? 'is-on' : ''}" data-blend-channel="${escapeHtml(name)}">
-          <span>${escapeHtml(name)}</span>
-        </button>
-      `).join('')}
-    </div>
-  `;
-}
 
 /* ---------- session restore ---------- */
 async function blendPersist(){
@@ -7358,33 +6551,30 @@ async function blendPersist(){
   const model = BLEND.data;
   await sessionSet(SESSION_KEYS.blend, {
     savedAt: Date.now(),
+    rangeMode: $('blendRange')?.value || '',
     range: model.range,
     prevRange: model.prevRange,
     compare: BLEND.compare,
     filters: Object.assign({}, BLEND.filters, {
-      crSources: BLEND.filters.crSources ? Array.from(BLEND.filters.crSources) : null,
       keyChannels: BLEND.filters.keyChannels ? Array.from(BLEND.filters.keyChannels) : null
     }),
-    series: BLEND.series,
-    model: Object.assign({}, model, { daily: sessionPackMaps(model.daily) })
+    model: Object.assign({}, model, { daily: sessionPackMaps(model.daily), dailyPrev: sessionPackMaps(model.dailyPrev) })
   });
 }
 async function blendRestore(){
+  await REPORT_VIEWS_READY;
   const saved = await sessionGet(SESSION_KEYS.blend);
-  if (!saved?.model) return false;
+  if (!saved?.model || BLEND.data || BLEND.loading) return false;
   try{
     if (!saved.model.dataState || normalizeGscDataState(saved.model.dataState) !== currentGscDataState()) return false;
     BLEND.compare = !!saved.compare;
-    BLEND.series = Object.assign(BLEND.series, saved.series || {});
     const filters = Object.assign({}, saved.filters || {});
-    filters.crSources = Array.isArray(filters.crSources) ? new Set(filters.crSources) : null;
     filters.keyChannels = Array.isArray(filters.keyChannels) ? new Set(filters.keyChannels) : null;
     BLEND.filters = Object.assign(BLEND.filters, filters);
-    BLEND.data = Object.assign({}, saved.model, { daily: sessionUnpackMaps(saved.model.daily) });
+    BLEND.data = Object.assign({}, saved.model, { daily: sessionUnpackMaps(saved.model.daily), dailyPrev: sessionUnpackMaps(saved.model.dailyPrev) });
     BLEND.range = saved.range || null;
 
-    const rangeEl = $('blendRange');
-    if (rangeEl && saved.rangeMode) rangeEl.value = saved.rangeMode;
+    restoreRangeMode('blendRange', 'blendStart', 'blendEnd', saved.rangeMode, saved.range);
     const compareEl = $('blendCompare');
     if (compareEl) compareEl.checked = BLEND.compare;
 
@@ -7399,25 +6589,39 @@ async function blendRestore(){
 }
 
 /* ---------- orchestration ---------- */
-async function blendRun({ forceRefresh=false, refetch=true } = {}){
-  if (BLEND.loading) return;
-  if (!refetch && BLEND.data){
-    blendRenderAll();
-    return;
+const BLEND_BUTTONS = ['blendRun', 'blendRefresh'];
+const blendRun = latestOnly(
+  () => controlSignature(['sites','gaProps','crAccount','crCompany','blendRange','blendStart','blendEnd','blendCompare'],
+    [BLEND.filters.gaDim, BLEND.filters.gscDim, BLEND.filters.crGroup, GA.keyEventSelections[gaCurrentPropertyId()] || []]),
+  async options => {
+    // Feedback first: the key-event list below can itself take a while.
+    BLEND.loading = true;
+    setReportBusy(BLEND_BUTTONS, true);
+    try{ await blendRunNow(options); }
+    finally{
+      BLEND.loading = false;
+      setReportBusy(BLEND_BUTTONS, false);
+    }
   }
+);
+async function blendRunNow({ forceRefresh=false } = {}){
+  const epoch = REPORT_EPOCH;
+  renderReportLoading('blendResult', forceRefresh ? 'Refreshing every connected source…' : 'Pulling Search Console, GA4 and CallRail…');
   await blendEnsureKeyEvents();
+  if (epoch !== REPORT_EPOCH) return;
   blendRenderConnectors();
   blendRenderSelectors();
   const state = blendConnectorState();
   if (!state.gsc.on && !state.ga.on && !state.cr.on){
-    renderHtml('blendResult', statusCard('Connect at least one source. Pick a Search Console property above, a GA4 property in the Analytics tab, or a CallRail account in Settings.'));
+    renderHtml('blendResult', statusCard('Choose at least one source, then run the report.'));
+    if ($('blendSourcePop')) $('blendSourcePop').open = true;
     return;
   }
 
-  BLEND.loading = true;
-  renderHtml('blendResult', statusCard(forceRefresh ? 'Refreshing every connected source…' : 'Pulling Search Console, GA4 and CallRail…'));
+  const settings = RUN_SETTINGS.blendRun();
   try{
     const raw = await blendFetchAll({ forceRefresh });
+    if (epoch !== REPORT_EPOCH) return;
     const attempted = [
       raw._state?.gsc?.on ? raw.gscTrend : null,
       raw._state?.ga?.on ? raw.gaTrend : null,
@@ -7426,18 +6630,21 @@ async function blendRun({ forceRefresh=false, refetch=true } = {}){
     if (attempted.length && attempted.every(result => !result.ok)){
       throw apiErrorFromResponse(attempted[0], 'Connected sources could not be loaded.');
     }
+    BLEND.raw = raw;
     BLEND.data = blendShape(raw);
-    renderHtml('blendResult', '');
+    const results = Object.entries(raw).filter(([name]) => !name.startsWith('_')).map(([, result]) => result);
+    renderHtml('blendResult', reportNotice(results, 'blendRefresh'));
     blendRenderAll();
+    markSettingsShown('blendRun', settings);
     void blendPersist();
-    setCacheNote('blendCacheStatus', { source: forceRefresh ? 'network' : 'mixed', fetchedAt: Date.now() }, {
+    setCacheNote('blendCacheStatus', combineCacheMeta(results.map(result => result?.cache)), {
       network: 'Blended report refreshed',
-      mixed: 'Blended report updated'
+      cached: 'Cached blended report',
+      mixed: 'Blended report updated',
+      stale: 'A source could not be reached. Showing its last figures'
     });
   }catch(e){
-    renderApiError('blendResult', e, 'blendRefresh');
-  }finally{
-    BLEND.loading = false;
+    if (epoch === REPORT_EPOCH) renderApiError('blendResult', e, 'blendRefresh');
   }
 }
 async function blendEnsureSources(){
@@ -7448,10 +6655,8 @@ async function blendEnsureSources(){
   if (typeof loadGaPropsOnce === 'function' && !(GA.props || []).length){
     tasks.push(loadGaPropsOnce().catch(() => {}));
   }
-  if (typeof crEnsureInit === 'function' && !$('crAccount')?.options?.length){
-    tasks.push(crEnsureInit().catch(() => {}));
-  }
-  if (tasks.length) await Promise.all(tasks);
+  tasks.push(crEnsureInit().catch(() => {}));
+  await Promise.all(tasks.map(task => task.then(blendRenderSelectors)));
   await blendEnsureKeyEvents();
   blendRenderConnectors();
   blendRenderSelectors();
@@ -7480,65 +6685,25 @@ function mountBlend(){
   // Delegated: inline handlers are blocked by the extension CSP.
   const sections = $('blendSections');
   sections?.addEventListener('click', event => {
-    const sortCol = event.target?.closest?.('[data-blend-sort]')?.getAttribute('data-blend-sort');
-    if (sortCol){
-      const sectionId = event.target.closest('[data-blend-section]')?.getAttribute('data-blend-section');
-      const key = { gaOverview:'gaSort', gaEvents:'keySort', callrail:'crSort', gsc:'gscSort' }[sectionId];
-      if (key){
-        const current = BLEND.filters[key];
-        BLEND.filters[key] = current.col === sortCol
-          ? { col:sortCol, dir: current.dir * -1 }
-          : { col:sortCol, dir: -1 };
-        blendRenderSections(BLEND.data);
-      }
-      return;
-    }
     const channel = event.target?.closest?.('[data-blend-channel]')?.getAttribute('data-blend-channel');
     if (channel != null){
       if (!BLEND.filters.keyChannels) BLEND.filters.keyChannels = new Set();
       const set = BLEND.filters.keyChannels;
       if (set.has(channel)) set.delete(channel);
       else set.add(channel);
-      blendRenderSections(BLEND.data);
+      blendRenderAll();
       void blendPersist();
       return;
-    }
-    const source = event.target?.closest?.('[data-blend-source]')?.getAttribute('data-blend-source');
-    if (source != null){
-      if (!BLEND.filters.crSources) BLEND.filters.crSources = new Set();
-      const set = BLEND.filters.crSources;
-      if (set.has(source)) set.delete(source);
-      else set.add(source);
-      // An empty set means "all", so a full deselect reads as no filter.
-      blendRenderSections(BLEND.data);
-      blendRenderKpis(BLEND.data);
     }
   });
   sections?.addEventListener('change', event => {
     const filter = event.target?.getAttribute?.('data-blend-filter');
     if (!filter) return;
     BLEND.filters[filter] = event.target.value;
-    // Dimension and grouping changes need new data; text filters do not.
-    if (filter === 'gaDim' || filter === 'gscDim' || filter === 'crGroup'){
-      if (filter === 'crGroup') BLEND.filters.crSources = null;
-      void blendRun();
-    }else{
-      blendRenderSections(BLEND.data);
-    }
-  });
-  sections?.addEventListener('input', event => {
-    const filter = event.target?.getAttribute?.('data-blend-filter');
-    if (!filter || !/Search$/.test(filter)) return;
-    BLEND.filters[filter] = event.target.value;
-    blendRenderSections(BLEND.data);
+    // A different dimension is a different request.
+    void blendRun();
   });
 
-  $('blendChart')?.addEventListener('click', event => {
-    const key = event.target?.closest?.('[data-blend-series]')?.getAttribute('data-blend-series');
-    if (!key) return;
-    BLEND.series[key] = !BLEND.series[key];
-    blendRenderChart(BLEND.data);
-  });
   $('blendConnectors')?.addEventListener('click', event => {
     const nav = event.target?.closest?.('[data-blend-nav]')?.getAttribute('data-blend-nav');
     if (nav) $(nav)?.click();
@@ -7591,8 +6756,8 @@ const DIRECT_MARKETING = {
   loaded:{ ads:false, merchant:false },
   loading:{ ads:false, merchant:false }
 };
-const ADS_UI = createAdsUI({ request:directMarketingRequest, escape:escapeHtml });
-const GBP_UI = createGbpUI({ request:directMarketingRequest, escape:escapeHtml, getClient:wsActive, getIdentity:()=>DIRECT_MARKETING.googleIdentity });
+const ADS_UI = createAdsUI({ request:directMarketingRequest, escape:escapeHtml, kit:KIT, getIdentity:()=>DIRECT_MARKETING.googleIdentity, store:{ get:sessionGet, set:sessionSet, clear:sessionClear } });
+const GBP_UI = createGbpUI({ request:directMarketingRequest, escape:escapeHtml, kit:KIT, getClient:wsActive, getIdentity:()=>DIRECT_MARKETING.googleIdentity });
 
 function directMarketingDates(rangeId, startId, endId, { ignoreCustom=false } = {}){
   if (!ignoreCustom && $(rangeId)?.value === 'custom'){
@@ -7630,31 +6795,14 @@ function directMarketingValue(key, value){
   if (typeof value === 'number') return value.toLocaleString();
   return String(value);
 }
-function directMarketingRender(targetId, rows, title, { preset='' } = {}){
+function directMarketingRender(targetId, rows, title){
   const flatRows = (rows || []).map(row => directMarketingFlatten(row));
   if (!flatRows.length) return renderHtml(targetId, statusCard(`No ${title.toLowerCase()} data was returned for this selection.`));
-  let overview = '';
-  if (targetId === 'merchantResult' && preset === 'product_performance'){
-    const views = (rows || []).map(row => row?.productPerformanceView).filter(Boolean);
-    if (views.length){
-      const total = key => views.reduce((sum, view) => sum + Number(view[key] || 0), 0);
-      const clicks = total('clicks');
-      const impressions = total('impressions');
-      const hasConversions = views.some(view => view.conversions != null);
-      const metrics = [
-        ['Clicks', clicks.toLocaleString()],
-        ['Impressions', impressions.toLocaleString()],
-        ['CTR', impressions ? `${(clicks / impressions * 100).toFixed(2)}%` : '—'],
-        hasConversions ? ['Conversions', total('conversions').toLocaleString(undefined, { maximumFractionDigits:2 })] : ['Rows loaded', views.length.toLocaleString()]
-      ];
-      overview = `<div class="marketing-overview"><p>Summary of returned rows · up to 250</p><div class="marketing-metrics">${metrics.map(([label,value]) => `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join('')}</div></div>`;
-    }
-  }
   const keys = [];
   flatRows.slice(0, 25).forEach(row => Object.keys(row).forEach(key => { if (!keys.includes(key) && keys.length < 10) keys.push(key); }));
   const head = keys.map(key => `<th>${escapeHtml(toTitleCase(key.split('.').pop().replace(/([a-z])([A-Z])/g,'$1 $2').replace(/_/g,' ')))}</th>`).join('');
   const body = flatRows.map(row => `<tr>${keys.map(key => `<td>${escapeHtml(directMarketingValue(key, row[key]))}</td>`).join('')}</tr>`).join('');
-  renderHtml(targetId, `${overview}<section class="blend-section"><div class="blend-section__head"><div><h4>${escapeHtml(title)}</h4><p>${flatRows.length.toLocaleString()} row${flatRows.length === 1 ? '' : 's'}</p></div></div><div class="blend-table-shell"><table class="blend-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></section>`);
+  renderHtml(targetId, `<section class="blend-section"><div class="blend-section__head"><div><h4>${escapeHtml(title)}</h4><p>${flatRows.length.toLocaleString()} row${flatRows.length === 1 ? '' : 's'}</p></div></div><div class="blend-table-shell"><table class="blend-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div></section>`);
 }
 async function directMarketingRequest(type, payload={}){
   const response = await send({ type, ...payload });
@@ -7690,7 +6838,7 @@ async function directMarketingEnsureAccounts(kind, force=false){
   try{
     // Reloading accounts is the user asking for the current list, so it skips
     // the cache that serves the panel's ordinary opens.
-    const data = await directMarketingRequest(isAds ? 'googleAdsListCustomers' : 'merchantListAccounts', { forceRefresh: true });
+    const data = await directMarketingRequest(isAds ? 'googleAdsListCustomers' : 'merchantListAccounts', { forceRefresh: !!force });
     if (generation !== DIRECT_MARKETING.generation) return;
     const items = isAds ? (data.customers || data) : data.accounts;
     if (isAds){
@@ -7710,9 +6858,15 @@ async function directMarketingRunAds(){ await ADS_UI.run(); }
 async function directMarketingRunMerchant(){
   const accountId = $('merchantAccount')?.value;
   if (!accountId) return renderHtml('merchantResult', statusCard('Select a Merchant Center account first.'));
+  const token = DIRECT_MARKETING.merchantToken = (DIRECT_MARKETING.merchantToken || 0) + 1;
+  const epoch = REPORT_EPOCH;
+  const superseded = () => token !== DIRECT_MARKETING.merchantToken || epoch !== REPORT_EPOCH;
+  setReportBusy(['merchantRun'], true);
   const preset = $('merchantPreset')?.value || 'product_performance';
+  const settings = RUN_SETTINGS.merchantRun();
   renderReportLoading('merchantResult', 'Loading Merchant Center report…');
   try{
+    const title = $('merchantPreset')?.selectedOptions?.[0]?.textContent || 'Merchant Center';
     const usesDate = ['product_performance','best_sellers','competitive_visibility'].includes(preset);
     const dates = directMarketingDates('merchantRange', 'merchantStart', 'merchantEnd', { ignoreCustom:!usesDate });
     const data = await directMarketingRequest('merchantRunPreset', {
@@ -7721,30 +6875,203 @@ async function directMarketingRunMerchant(){
       categoryId:String($('merchantCategory')?.value || '166').trim(),
       marketingMethod:$('merchantMethod')?.value || ''
     });
-    directMarketingRender('merchantResult', data.rows, $('merchantPreset')?.selectedOptions?.[0]?.textContent || 'Merchant Center', { preset });
-    if ($('merchantStatus')) $('merchantStatus').textContent = `${dates.startDate} – ${dates.endDate}`;
-  }catch(error){ renderApiError('merchantResult', error, 'merchantRun'); }
+    if (superseded()) return;
+    merchantRender(data.rows, title, preset, usesDate ? dates : null);
+    markSettingsShown('merchantRun', settings);
+    if ($('merchantStatus')) $('merchantStatus').textContent = 'Loaded from Google just now';
+  }catch(error){ if (!superseded()) renderApiError('merchantResult', error, 'merchantRun'); }
+  finally{ if (token === DIRECT_MARKETING.merchantToken) setReportBusy(['merchantRun'], false); }
 }
 function directMarketingUpdateMerchantFields(){
   const preset = $('merchantPreset')?.value || 'product_performance';
-  const usesDate = ['product_performance','best_sellers','competitive_visibility'].includes(preset);
-  const usesMethod = ['product_performance','competitive_visibility'].includes(preset);
-  const usesCountry = ['price_competitiveness','best_sellers','competitive_visibility'].includes(preset);
-  const usesCategory = ['best_sellers','competitive_visibility'].includes(preset);
-  $('merchantRangeField')?.classList.toggle('hidden', !usesDate);
-  $('merchantMethodField')?.classList.toggle('hidden', !usesMethod);
-  $('merchantCountryField')?.classList.toggle('hidden', !usesCountry);
-  $('merchantCategoryField')?.classList.toggle('hidden', !usesCategory);
-  $('merchantContextFields')?.classList.toggle('hidden', !usesCountry && !usesCategory);
+  const uses = (id, list) => $(id)?.classList.toggle('hidden', !list.includes(preset));
+  uses('merchantRangeField', ['product_performance','best_sellers','competitive_visibility']);
+  uses('merchantMethodField', ['product_performance','competitive_visibility']);
+  uses('merchantCountryField', ['price_competitiveness','best_sellers','competitive_visibility']);
+  uses('merchantCategoryField', ['best_sellers','competitive_visibility']);
   const allListings = $('merchantMethod')?.options?.[0];
   if (allListings) allListings.textContent = preset === 'competitive_visibility' ? 'Shopping ads (default)' : 'All listings';
 }
+const merchantMoney = value => value?.amountMicros === undefined ? null : Number(value.amountMicros) / 1e6;
+const merchantWords = value => { const text = String(value || '').replace(/_/g, ' ').toLowerCase(); return text ? text.charAt(0).toUpperCase() + text.slice(1) : ''; };
+function merchantCurrency(rows, pick){
+  const code = rows.map(pick).find(value => value?.currencyCode)?.currencyCode;
+  try { const format = new Intl.NumberFormat(undefined, { style:'currency', currency:code }); return value => format.format(value); }
+  catch { return value => Number(value).toLocaleString(undefined, { maximumFractionDigits:2 }); }
+}
+// Google returns one row per product, country and listing type. Added up, they
+// answer "how did this product do".
+function merchantGroup(rows, keyOf, labelOf){
+  const groups = new Map();
+  rows.forEach(row => {
+    const key = keyOf(row) || '(not set)';
+    const entry = groups.get(key) || { key, label:labelOf(row) || key, clicks:0, impressions:0, conversions:0 };
+    entry.clicks += Number(row.clicks || 0); entry.impressions += Number(row.impressions || 0); entry.conversions += Number(row.conversions || 0);
+    groups.set(key, entry);
+  });
+  return Array.from(groups.values(), entry => ({ key:entry.key, label:entry.label, sub:entry.key === entry.label ? '' : entry.key,
+    values:{ clicks:entry.clicks, impressions:entry.impressions, ctr:entry.impressions ? entry.clicks / entry.impressions : null, conversions:entry.conversions } }));
+}
+// Turns one Merchant report into the shared layout, or null for a shape it does
+// not know, which then falls back to the plain table.
+function merchantSpec(preset, raw){
+  const colour = '#1fae5c', count = FMT.count, percent = FMT.percent(1);
+  const view = key => raw.map(row => row?.[key]).filter(Boolean);
+  const name = row => row.title || row.offerId || row.id;
+  const text = (key, label) => ({ key, label, text:true });
+  const cut = raw.length >= 250 ? 'Google returned the first 250 rows, so these figures cover those rows only.' : '';
+  const products = (rows, columns, primary, extra={}) => Object.assign({ key:'products', label:'Products', heading:'Product', noun:'products', primary, count:rows.length, colour, columns, rows }, extra);
+
+  if (preset === 'product_performance'){
+    const rows = view('productPerformanceView');
+    if (!rows.length) return null;
+    const items = merchantGroup(rows, row => row.offerId || row.title, name);
+    const brands = merchantGroup(rows, row => row.brand, row => row.brand);
+    const countries = merchantGroup(rows, row => row.customerCountryCode, row => { try { return REGION_NAMES.of(row.customerCountryCode); } catch { return row.customerCountryCode; } });
+    const sum = key => items.reduce((total, row) => total + row.values[key], 0);
+    const clicks = sum('clicks'), impressions = sum('impressions');
+    const hasConversions = rows.some(row => row.conversions != null);
+    const top = items.slice().sort((a, b) => b.values.clicks - a.values.clicks);
+    const leading = top.slice(0, 5).reduce((total, row) => total + row.values.clicks, 0);
+    const columns = [COLUMN.clicks, COLUMN.impressions, COLUMN.ctr, ...(hasConversions ? [{ key:'conversions', label:'Conversions', format:FMT.credit }] : [])];
+    const tab = (key, label, heading, noun, list) => ({ key, label, heading, noun, primary:'clicks', count:list.length, colour, columns, rows:list });
+    return {
+      insight: { tone:'neutral', text: clicks ? items.length > 5 ? `Your top 5 products bring in ${(leading / clicks * 100).toFixed(0)}% of ${count(clicks)} clicks.` : `${count(items.length)} products earned ${count(clicks)} clicks.` : 'These products were shown but not clicked.' },
+      tiles: [
+        { key:'clicks', label:'Clicks', value:count(clicks) }, { key:'impressions', label:'Impressions', value:count(impressions) },
+        { key:'ctr', label:'CTR', value:FMT.percent(2)(impressions ? clicks / impressions : 0) },
+        hasConversions ? { key:'conversions', label:'Conversions', value:FMT.credit(sum('conversions')) } : { key:'products', label:'Products', value:count(items.length) }
+      ],
+      explorer: { tabs: [tab('products', 'Products', 'Product', 'products', items),
+        ...(brands.length > 1 ? [tab('brands', 'Brands', 'Brand', 'brands', brands)] : []),
+        ...(countries.length > 1 ? [tab('countries', 'Countries', 'Country', 'countries', countries)] : [])] }, note: cut
+    };
+  }
+  if (preset === 'product_status'){
+    const rows = view('productView');
+    if (!rows.length) return null;
+    const money = merchantCurrency(rows, row => row.price);
+    const issueName = issue => merchantWords(issue?.type?.code || issue?.type?.canonicalAttribute) || 'Unnamed issue';
+    const severity = issue => String(issue?.severity?.aggregatedSeverity || '');
+    const state = row => { const all = (row.itemIssues || []).map(severity); return all.includes('DISAPPROVED') ? 'blocked' : all.length ? 'warning' : 'clean'; };
+    const items = rows.map((row, index) => ({ key:row.id || row.offerId || String(index), label:name(row), sub:row.brand || '', facet:state(row),
+      values:{ issues:(row.itemIssues || []).length, price:merchantMoney(row.price), availability:merchantWords(row.availability), potential:merchantWords(row.clickPotential) },
+      facts:[['Issues found', [...new Set((row.itemIssues || []).map(issueName))].join(', ')], ['Offer ID', row.offerId]] }));
+    const issues = new Map();
+    rows.forEach(row => new Set((row.itemIssues || []).map(issueName)).forEach(label => issues.set(label, (issues.get(label) || 0) + 1)));
+    const tally = key => items.filter(item => item.facet === key).length;
+    const blocked = tally('blocked'), warned = tally('warning');
+    const missing = rows.filter(row => /OUT_OF_STOCK/i.test(row.availability || '')).length;
+    return {
+      insight: blocked ? { tone:'bad', text:`${count(blocked)} of ${count(rows.length)} products are disapproved and cannot show.` }
+        : warned ? { tone:'neutral', text:`No disapprovals. ${count(warned)} of ${count(rows.length)} products have something to improve.` }
+          : { tone:'good', text:`All ${count(rows.length)} products are free of issues.` },
+      tiles: [{ key:'all', label:'Products checked', value:count(rows.length) }, { key:'blocked', label:'Disapproved', value:count(blocked) }, { key:'warned', label:'With other issues', value:count(warned) }, { key:'stock', label:'Out of stock', value:count(missing) }],
+      split: { title:'Product health', note:'Select a group to list it.', tab:'products', parts:[
+        { key:'clean', label:'No issues', colour:'#1fae5c', value:tally('clean') }, { key:'warning', label:'Has issues', colour:'#fbb315', ink:'#2b1d00', value:warned }, { key:'blocked', label:'Disapproved', colour:'#dc3c3d', value:blocked }] },
+      explorer: { tabs: [
+        products(items, [{ key:'issues', label:'Issues', format:count, bar:false, delta:{ better:'down' } }, { key:'price', label:'Price', format:money, sum:false }, text('availability', 'Availability'), text('potential', 'Click potential')], 'issues'),
+        ...(issues.size ? [{ key:'issues', label:'Issues', heading:'Issue', noun:'issues', primary:'products', count:issues.size, colour:'#fbb315', columns:[{ key:'products', label:'Products', format:count, sum:false }],
+          rows:Array.from(issues, ([label, value]) => ({ key:label, label, values:{ products:value } })) }] : [])] }, note: cut
+    };
+  }
+  if (preset === 'price_competitiveness'){
+    const rows = view('priceCompetitivenessProductView');
+    if (!rows.length) return null;
+    const money = merchantCurrency(rows, row => row.price);
+    const items = rows.map((row, index) => {
+      const price = merchantMoney(row.price), benchmark = merchantMoney(row.benchmarkPrice);
+      const gap = price !== null && benchmark ? (price - benchmark) / benchmark : null;
+      return { key:row.id || row.offerId || String(index), label:name(row), sub:row.brand || '', facet: gap === null ? '' : gap > 0.01 ? 'above' : gap < -0.01 ? 'below' : 'level', values:{ price, benchmark, gap } };
+    });
+    const tally = key => items.filter(item => item.facet === key).length;
+    const above = tally('above'), known = items.filter(item => item.facet).length;
+    return {
+      insight: { tone: above > known / 2 ? 'bad' : 'good', text: known ? `${count(above)} of ${count(known)} products cost more than the market benchmark.` : 'Google has no benchmark price for these products yet.' },
+      tiles: [{ key:'known', label:'With a benchmark', value:count(known) }, { key:'above', label:'Priced above', value:count(above) }, { key:'level', label:'About the same', value:count(tally('level')) }, { key:'below', label:'Priced below', value:count(tally('below')) }],
+      split: { title:'Your price against the benchmark', note:'Within 1% counts as the same.', tab:'products', parts:[
+        { key:'below', label:'Below', colour:'#1fae5c', value:tally('below') }, { key:'level', label:'Same', colour:'#7d8f85', value:tally('level') }, { key:'above', label:'Above', colour:'#c9871f', value:above }] },
+      explorer: { tabs:[products(items, [{ key:'gap', label:'Difference', format:value => `${value > 0 ? '+' : ''}${percent(value)}`, sum:false, bar:false }, { key:'price', label:'Your price', format:money, sum:false }, { key:'benchmark', label:'Benchmark', format:money, sum:false }], 'gap')] }, note: cut
+    };
+  }
+  if (preset === 'price_insights'){
+    const rows = view('priceInsightsProductView');
+    if (!rows.length) return null;
+    const money = merchantCurrency(rows, row => row.price);
+    const number = value => value === undefined || value === null ? null : Number(value);
+    const items = rows.map((row, index) => ({ key:row.id || row.offerId || String(index), label:name(row), sub:row.brand || '', facet:String(row.effectiveness || ''),
+      values:{ clicks:number(row.predictedClicksChangeFraction), price:merchantMoney(row.price), suggested:merchantMoney(row.suggestedPrice), conversions:number(row.predictedConversionsChangeFraction), effect:merchantWords(row.effectiveness) } }));
+    const tally = key => items.filter(item => item.facet === key).length;
+    const signed = value => `${value > 0 ? '+' : ''}${percent(value)}`;
+    return {
+      insight: { tone:'neutral', text: tally('HIGH') ? `${count(tally('HIGH'))} products are likely to gain the most from Google's suggested price.` : `Google suggests a new price for ${count(items.length)} products.` },
+      tiles: [{ key:'all', label:'Suggestions', value:count(items.length) }, { key:'high', label:'High effect', value:count(tally('HIGH')) }, { key:'medium', label:'Medium effect', value:count(tally('MEDIUM')) }, { key:'low', label:'Low effect', value:count(tally('LOW')) }],
+      split: { title:'Expected effect', note:'Select a group to list it.', tab:'products', parts:[['HIGH', 'High', '#6fdc98', '#062a14'], ['MEDIUM', 'Medium', '#39b86a', '#062a14'], ['LOW', 'Low', '#1c6b3e', '#fff']].map(([key, label, shade, ink]) => ({ key, label, colour:shade, ink, value:tally(key) })) },
+      explorer: { tabs:[products(items, [{ key:'clicks', label:'Clicks', format:signed, sum:false, bar:false }, { key:'price', label:'Price now', format:money, sum:false }, { key:'suggested', label:'Suggested', format:money, sum:false }, { key:'conversions', label:'Conversions', format:signed, sum:false, bar:false }], 'clicks', { note:'Clicks and conversions are the change Google predicts.' })] }, note: cut
+    };
+  }
+  if (preset === 'best_sellers'){
+    const rows = view('bestSellersProductClusterView');
+    if (!rows.length) return null;
+    const owned = row => /IN_STOCK/i.test(row.inventoryStatus || '') ? 'stocked' : /OUT_OF_STOCK/i.test(row.inventoryStatus || '') ? 'out' : 'missing';
+    const items = rows.map((row, index) => ({ key:`${row.rank}-${index}`, label:row.title || 'Untitled product', sub:row.brand || '', facet:owned(row),
+      values:{ rank:Number(row.rank) || null, demand:merchantWords(row.relativeDemand), stock:{ stocked:'In stock', out:'Out of stock', missing:'Not sold by you' }[owned(row)] },
+      prev: Number(row.previousRank) ? { rank:Number(row.previousRank) } : null }));
+    const tally = key => items.filter(item => item.facet === key).length;
+    return {
+      insight: { tone: tally('missing') ? 'neutral' : 'good', text:`You stock ${count(tally('stocked'))} of the ${count(items.length)} best sellers in this category.` },
+      tiles: [{ key:'all', label:'Best sellers', value:count(items.length) }, { key:'in', label:'You stock', value:count(tally('stocked')) }, { key:'out', label:'Out of stock', value:count(tally('out')) }, { key:'gap', label:'Not sold by you', value:count(tally('missing')) }],
+      split: { title:'Do you sell them?', note:'Select a group to list it.', tab:'products', parts:[{ key:'stocked', label:'In stock', colour:'#1fae5c', value:tally('stocked') }, { key:'out', label:'Out of stock', colour:'#fbb315', ink:'#2b1d00', value:tally('out') }, { key:'missing', label:'Not sold by you', colour:'#7d8f85', value:tally('missing') }] },
+      explorer: { tabs:[products(items.map(item => Object.assign(item, { prev:item.prev })), [{ key:'rank', label:'Rank', format:count, sum:false, bar:false, delta:{ type:'absolute', digits:0, better:'down' } }, text('demand', 'Demand'), text('stock', 'Your stock')], '', { limit:12 })] }, note: cut
+    };
+  }
+  if (preset === 'competitive_visibility'){
+    const rows = view('competitiveVisibilityCompetitorView');
+    if (!rows.length) return null;
+    const rate = value => value === undefined || value === null ? null : Number(value);
+    const mine = rows.find(row => row.isYourDomain);
+    const items = rows.map((row, index) => ({ key:`${row.domain}-${index}`, label:row.domain || '(not set)', sub:row.isYourDomain ? 'Your domain' : '',
+      values:{ visibility:rate(row.relativeVisibility), overlap:rate(row.pageOverlapRate), higher:rate(row.higherPositionRate), rank:Number(row.rank) || null } }));
+    return {
+      insight: { tone:'neutral', text: mine?.rank ? `You rank ${count(mine.rank)} for visibility among ${count(rows.length)} stores.` : `${count(rows.length)} stores compete with you in this category.` },
+      tiles: [{ key:'rank', label:'Your rank', value:mine?.rank ? count(mine.rank) : '—' }, { key:'visibility', label:'Your visibility', value:mine && rate(mine.relativeVisibility) !== null ? percent(mine.relativeVisibility) : '—' }, { key:'stores', label:'Stores compared', value:count(rows.length) }],
+      explorer: { tabs:[{ key:'stores', label:'Stores', heading:'Store', noun:'stores', primary:'visibility', count:rows.length, colour, limit:12, rows:items,
+        columns:[{ key:'visibility', label:'Visibility', format:percent, sum:false }, { key:'overlap', label:'Page overlap', format:percent, sum:false }, { key:'higher', label:'Above you', format:percent, sum:false }, { key:'rank', label:'Rank', format:count, sum:false, bar:false }],
+        note:'Visibility is relative to your own. Page overlap is how often both stores appeared together.' }] }, note: cut
+    };
+  }
+  return null;
+}
+function merchantRender(rows, title, preset, dates){
+  const host = $('merchantReport');
+  const spec = rows?.length ? merchantSpec(preset, rows) : null;
+  if (!spec){ host.innerHTML = ''; return directMarketingRender('merchantResult', rows, title); }
+  renderHtml('merchantResult', '');
+  spec.tiles.forEach(tile => { tile.colour = SRC_COLOUR.gsc; });
+  if (spec.note) spec.explorer.tabs[0].note = [spec.explorer.tabs[0].note, spec.note].filter(Boolean).join(' ');
+  const account = $('merchantAccount')?.selectedOptions?.[0]?.textContent || '';
+  KIT.render(host, Object.assign({ id:`merchant-${preset}`, file:`merchant-${preset}`,
+    context:[title, account, dates ? dateSpan({ start:dates.startDate, end:dates.endDate }) : ''].filter(Boolean).join(' · ') }, spec));
+}
+const adsDigits = value => String(value || '').replace(/\D/g, '');
+let ADS_MANAGER_ID = '';
+function renderAdsSetting(error = ''){
+  const input = $('adsLoginCustomerId');
+  if (!input) return;
+  const typed = adsDigits(input.value);
+  $('adsDisconnect').hidden = !ADS_MANAGER_ID;
+  $('adsSaveConfig').disabled = typed === ADS_MANAGER_ID;
+  const note = $('adsApiStatus');
+  note.textContent = error || (ADS_MANAGER_ID
+    ? 'Client accounts open through this manager account. Kept until you close the browser.'
+    : 'Only for opening client accounts through a manager (MCC).');
+  note.classList.toggle('is-bad', !!error);
+}
 async function directMarketingHydrateAdsConfig(){
   const response = await send({ type:'googleAdsGetConfig' }).catch(() => null);
-  if ($('adsLoginCustomerId')) $('adsLoginCustomerId').value = response?.data?.loginCustomerId || '';
-  if ($('adsApiStatus')) $('adsApiStatus').textContent = response?.data?.loginCustomerId
-    ? `Manager account ${response.data.loginCustomerId} will be used for client access.`
-    : 'No developer token is required. API access follows the OAuth client’s Google Cloud project.';
+  ADS_MANAGER_ID = adsDigits(response?.data?.loginCustomerId);
+  if ($('adsLoginCustomerId')) $('adsLoginCustomerId').value = ADS_MANAGER_ID.replace(/^(\d{3})(\d{3})(\d{4})$/, '$1-$2-$3');
+  renderAdsSetting();
 }
 function mountDirectMarketing(){
   ADS_UI.mount();
@@ -7765,12 +7092,17 @@ function mountDirectMarketing(){
   on('merchantRange','change', () => setDateRangeMode('merchantRange', 'merchantStart', $('merchantRange')?.value === 'custom', { open:$('merchantRange')?.value === 'custom' }));
   on('merchantPreset','change', directMarketingUpdateMerchantFields);
   directMarketingUpdateMerchantFields();
-  on('adsSaveConfig','click', async () => {
-    const loginCustomerId = $('adsLoginCustomerId')?.value?.trim() || '';
+  on('adsLoginCustomerId','input', () => renderAdsSetting());
+  on('adsConfigForm','submit', async event => {
+    event.preventDefault();
+    if ($('adsSaveConfig').disabled) return;
+    const loginCustomerId = $('adsLoginCustomerId').value.trim();
+    if (loginCustomerId && adsDigits(loginCustomerId).length !== 10) return renderAdsSetting('A manager account ID has 10 digits, such as 123-456-7890.');
     const response = await send({ type:'googleAdsSetConfig', loginCustomerId });
-    if (!response?.ok){ if ($('adsApiStatus')) $('adsApiStatus').textContent = response?.error || 'Could not save Ads settings.'; return; }
+    if (!response?.ok) return renderAdsSetting(response?.error || 'Could not save the manager account.');
     DIRECT_MARKETING.loaded.ads = false;
     await directMarketingHydrateAdsConfig();
+    notify(ADS_MANAGER_ID ? 'Manager account saved.' : 'Manager account cleared.');
     void directMarketingEnsureAccounts('ads', true);
   });
   on('adsDisconnect','click', async () => {
@@ -7803,17 +7135,21 @@ function mountSidePanel(){
       await chrome.sidePanel.open({ windowId: tab.windowId });
       window.close();
     }catch(e){
-      clearResult('Could not open the side panel: ' + (e?.message || e));
+      notify('Could not open the side panel: ' + (e?.message || e), { error:true });
     }
   });
 }
 
 /* ---------- INIT ---------- */
 async function init(){
+  const savedNav = sessionGet(SESSION_KEYS.nav);
+  // The web font must not hold up the first paint, so it is applied from here.
+  const font = $('webFont');
+  if (font) font.media = 'all';
   await initSidebarUX();
   await gaHydrateState();
   await hydrateGscDataState();
-  const retryTargets = new Set(['refreshSites', 'inspect', 'refreshPerf', 'blendRefresh', 'crRefreshData', 'gaRefreshData', 'adsRefreshAccounts', 'merchantRefreshAccounts', 'adsRun', 'merchantRun']);
+  const retryTargets = new Set(['refreshSites', 'inspect', 'refreshPerf', 'blendRefresh', 'crRefreshData', 'gaRefreshData', 'gaRefreshProps', 'crRefreshLists', 'adsRefreshAccounts', 'merchantRefreshAccounts', 'adsRun', 'merchantRun']);
   document.addEventListener('click', event => {
     const nav = event.target?.closest?.('[data-status-nav]')?.getAttribute('data-status-nav');
     if (nav === 'navSettings'){
@@ -7831,8 +7167,9 @@ async function init(){
   const versionText = (manifest.version_name || manifest.version || '0').replace(/\s+-\s+/g, ' · ');
   $('version').textContent = versionText;
 
-  clearResult('Pick a property.');
-  mountNav();
+  clearResult('Pick a property.', 'perfResult');
+  mountControlBars();
+  const loadLandingTab = mountNav(await savedNav);
   void mountPanelEmptyStates();
   void mountSessionSelections();
   mountBlendSegment();
@@ -7851,29 +7188,9 @@ async function init(){
     if (!['googleAccounts', 'activeGoogleEmail', 'accountProfile', 'googleAuthProvider', 'chromeGoogleProfile'].some(key => Object.prototype.hasOwnProperty.call(changes, key))) return;
     clearTimeout(googleSyncTimer);
     googleSyncTimer = setTimeout(() => {
-      void Promise.all([setAccountLabel(), renderAccountSwitcher()]);
+      void Promise.all([syncGoogleAccount(), renderAccountSwitcher()]);
     }, 25);
   });
-  await consumeGoogleAuthEvent();
-  const googleEmail = await setAccountLabel();
-
-  // prefill active tab url
-  const tabUrlRaw = await getActiveTabUrl().catch(()=> '');
-  const tabUrl = tabUrlRaw ? normalizeUrl(tabUrlRaw) : '';
-  if (tabUrl && $('inspectUrl')) $('inspectUrl').value = tabUrl;
-
-  // load sites
-  if (googleEmail){
-    try{
-      await loadSites();
-      clearResult('');
-    }catch(e){
-      renderHtml('result', statusCardForError(e, { retryTarget:'refreshSites' }));
-    }
-  } else {
-    clearResult('Connect Google in Settings to load Search Console data.');
-  }
-
   // input enables
   $('inspectUrl').addEventListener('input', autoSelectPropertyForUrl);
   $('sites').addEventListener('change', ()=>{ updatePropertyMeta('manual'); setEnabled(); });
@@ -7895,15 +7212,31 @@ async function init(){
 
   // Buttons
   const refreshSites = async ()=>{
+    setReportBusy(['refreshSites'], true);
     try{
       await loadSites({ forceRefresh:true });
-      clearResult('');
+      showSitesNotice('');
+      blendRenderSelectors();
+      notify('Properties refreshed.');
     }catch(e){
-      renderHtml('result', statusCardForError(e, { retryTarget:'refreshSites' }));
+      showSitesNotice(statusCardForError(e, { retryTarget:'refreshSites' }));
+      notify(normalizeApiError(e).message, { error:true });
+    }finally{
+      setReportBusy(['refreshSites'], false);
     }
   };
   $('refreshSites').onclick = refreshSites;
-  $('settingsRefreshSites').onclick = refreshSites;
+  $('settingsRefreshSites').onclick = async () => {
+    if ($('settingsRefreshSites').hasAttribute('aria-busy')) return;
+    setReportBusy(['settingsRefreshSites'], true);
+    const [sites, properties] = await Promise.allSettled([loadSites({ forceRefresh:true }), loadGaPropsOnce({ forceRefresh:true })]);
+    setReportBusy(['settingsRefreshSites'], false);
+    if (sites.status === 'fulfilled') showSitesNotice('');
+    blendRenderSelectors();
+    renderSettingsSummary();
+    const failed = [sites, properties].find(result => result.status === 'rejected');
+    notify(failed ? normalizeApiError(failed.reason).message : 'Properties reloaded.', { error: !!failed });
+  };
 
   $('connectGoogle').onclick = ()=> runGoogleAccountChoice('connectGoogle', 'connectGoogle');
   $('switchGoogle').onclick = ()=> runGoogleAccountChoice('switchGoogleAccount', 'switchGoogle');
@@ -7912,23 +7245,29 @@ async function init(){
   $('useActiveUrl').onclick = async ()=>{
     const url = await getActiveTabUrl().catch(()=> '');
     const normalized = url ? normalizeUrl(url) : '';
-    if (!normalized) return clearResult('Open a public page.');
+    if (!normalized) return notify('Open a public page first.', { error:true });
     $('inspectUrl').value = normalized;
     autoSelectPropertyForUrl();
   };
 
   $('inspect').onclick = async ()=>{
     const siteUrl = $('sites')?.value?.trim(); const url = normalizeUrl($('inspectUrl')?.value?.trim() || '');
-    if(!url) return clearResult('Enter a valid URL.');
-    if(!propertyCoversUrl(siteUrl, url)) return clearResult(`Property doesn't cover this URL.`);
+    if(!url) return clearResult('Enter a valid URL.', 'indexResult');
+    if(!propertyCoversUrl(siteUrl, url)) return clearResult(`Property doesn't cover this URL.`, 'indexResult');
+    const token = state.ui.inspectToken = (state.ui.inspectToken || 0) + 1;
+    const epoch = REPORT_EPOCH;
+    setReportBusy(['inspect'], true);
     renderReportLoading('indexResult', 'Checking URL indexing…');
-    const r = await send({ type:'inspect', siteUrl, url });
-    if(r.ok){
-      let livePage = null;
-      try { livePage = await collectIndexingSupplement(url); } catch (_) { livePage = null; }
-      renderIndexing({ ...(r.data || {}), livePage });
-    } else {
-      renderApiError('indexResult', apiErrorFromResponse(r, 'Search Console inspection failed.'), 'inspect');
+    try{
+      const [r, livePage] = await Promise.all([
+        send({ type:'inspect', siteUrl, url }),
+        withTimeout(collectIndexingSupplement(url), 8000, '').catch(() => null)
+      ]);
+      if (token !== state.ui.inspectToken || epoch !== REPORT_EPOCH) return;
+      if (r.ok) renderIndexing({ ...(r.data || {}), livePage });
+      else renderApiError('indexResult', apiErrorFromResponse(r, 'Search Console inspection failed.'), 'inspect');
+    }finally{
+      if (token === state.ui.inspectToken) setReportBusy(['inspect'], false);
     }
   };
 
@@ -7953,23 +7292,39 @@ async function init(){
   };
 
   $('logoutSettings').onclick = async ()=>{
-    await send({ type:'logout' });
+    setReportBusy(['logoutSettings'], true);
+    const response = await send({ type:'logout' });
+    setReportBusy(['logoutSettings'], false);
+    if (!response.ok) return notify(response.error || 'Could not sign out.', { error:true });
     await resetGoogleUiState({ clearSelections:true });
-    $('accountLabel').textContent = '';
-    $('accountMini').textContent = '—';
-    const settingsEmail = $('settingsAccountEmail'); if (settingsEmail) settingsEmail.textContent = 'Not connected';
-    const settingsHint = $('settingsAccountHint'); if (settingsHint) settingsHint.textContent = 'Connect your Chrome profile account to continue.';
-    setServiceActive('googleActiveStatus', false);
-    $('settingsGoogleCard')?.classList.remove('is-connected');
-    $('connectGoogle').hidden = false;
-    $('switchGoogle').hidden = true;
-    $('useChromeGoogle').hidden = true;
-    $('googleAuthMode')?.classList.add('hidden');
-    $('googleSwitchTip')?.classList.add('hidden');
-    $('logoutSettings').hidden = true;
+    await setAccountLabel();
     await renderAccountSwitcher();
-    clearResult('Signed out.');
+    notify('Signed out.');
   };
+
+  // Every control above works from here on. What follows waits on the network.
+  loadLandingTab();
+  void consumeGoogleAuthEvent();
+  const googleEmail = await setAccountLabel();
+
+  // prefill active tab url
+  const tabUrlRaw = await getActiveTabUrl().catch(()=> '');
+  const tabUrl = tabUrlRaw ? normalizeUrl(tabUrlRaw) : '';
+  if (tabUrl && $('inspectUrl') && !$('inspectUrl').value) $('inspectUrl').value = tabUrl;
+
+  // load sites
+  if (googleEmail){
+    try{
+      await loadSites();
+      showSitesNotice('');
+      blendRenderSelectors();
+    }catch(e){
+      showSitesNotice(statusCardForError(e, { retryTarget:'refreshSites' }));
+    }
+  } else {
+    showSitesNotice(statusCard('Connect Google in Settings to load Search Console data.', { actionLabel:'Open Settings', actionType:'nav', actionTarget:'navSettings' }));
+  }
+
 }
 
 
@@ -7991,25 +7346,25 @@ const EMPTY_STATE_KEY = 'panelLastRun';
 const EMPTY_STATE_PANELS = {
   navBlend: {
     run: 'blendRun', refresh: 'blendRefresh',
-    results: ['blendKpis', 'blendChart', 'blendSections', 'blendResult'],
+    results: ['blendResult', 'blendSections'],
     desc: 'Search Console, GA4 and CallRail in one place.',
     blocked: 'Pick your sources above, then run the report.'
   },
   navPerf: {
     run: 'loadPerf', refresh: 'refreshPerf',
-    results: ['perfKpis', 'perfChart', 'perfSections', 'perfResult'],
+    results: ['perfResult', 'perfSections'],
     desc: 'Clicks, impressions, CTR and position by query, page, country or device.',
     blocked: 'Select a Search Console property above to enable this panel.'
   },
   navAnalytics: {
     run: 'gaLoad', refresh: 'gaRefreshData',
-    results: ['gaResult'],
+    results: ['gaResult', 'gaReport'],
     desc: 'Users, sessions and key events for the selected property.',
     blocked: 'Select a GA4 property above to enable this panel.'
   },
   navCallRail: {
     run: 'crLoad', refresh: 'crRefreshData',
-    results: ['crKpis', 'crChart', 'crSections', 'crResult'],
+    results: ['crResult', 'crSections'],
     desc: 'Attribution, volume and individual call detail.',
     blocked: 'Add your CallRail API key in Settings, then pick an account.'
   },
@@ -8021,7 +7376,7 @@ const EMPTY_STATE_PANELS = {
   },
   navMerchant: {
     run: 'merchantRun', refresh: null,
-    results: ['merchantResult'],
+    results: ['merchantResult', 'merchantReport'],
     desc: 'Product performance, product status and market insights.',
     blocked: 'Connect Google and load a Merchant Center account.'
   },
@@ -8126,12 +7481,19 @@ async function mountPanelEmptyStates(){
 
   // Results are rendered from a dozen code paths, so watch the output
   // containers rather than hooking every one of them.
-  const observer = new MutationObserver(() => {
+  const seen = {};
+  const observer = new MutationObserver(records => {
     if (!EMPTY_STATE.ready) return;
+    // Exploring a report redraws parts of it and says nothing about a run.
+    if (records.every(record => (record.target.nodeType === 1 ? record.target : record.target.parentElement)?.closest('.rk'))) return;
     let changed = false;
     Object.entries(EMPTY_STATE_PANELS).forEach(([navId, cfg]) => {
-      if (emptyStateIsEmpty(cfg)) return;
-      if (Date.now() - (EMPTY_STATE.lastRun[navId] || 0) < 1500) return;
+      // A run is recorded once, when a result replaces an empty or loading panel.
+      const loading = cfg.results.some(id => $(id)?.querySelector('.report-loading'));
+      const now = loading ? 'loading' : emptyStateIsEmpty(cfg) ? 'empty' : 'ready';
+      const before = seen[navId];
+      seen[navId] = now;
+      if (now !== 'ready' || before === 'ready') return;
       EMPTY_STATE.lastRun[navId] = Date.now();
       changed = true;
     });
@@ -8227,7 +7589,7 @@ async function mountSessionSelections(){
 /* ===== end SESSION SELECTIONS ============================================ */
 
 /* ---------- Kick off ---------- */
-const start = () => safe(init);
+const start = () => { init().catch(surfaceError); };
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', start, { once:true });
 } else {
