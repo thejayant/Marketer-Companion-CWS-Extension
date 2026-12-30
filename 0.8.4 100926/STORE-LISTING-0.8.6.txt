@@ -39,87 +39,47 @@ English (United Kingdom)   — the interface uses British spelling
 
 5. DETAILED DESCRIPTION  (max 16,000)
 -------------------------------------
-Marketer Companion puts the reports you already pay attention to in one place,
-inside the browser, without a middleman server.
+Marketer Companion shows how your website and business listings are doing, in plain words, right inside your browser.
 
-Sign in with your own Google account and the extension reads the properties,
-accounts and locations that account can already see. Nothing is uploaded
-anywhere: the browser talks directly to Google's APIs and to CallRail, and the
-results stay on your machine.
+Every report opens with a short summary, such as "Clicks rose 12%, mostly because the site was shown more often in search". Below it you can click any figure to chart it, compare it with the previous period, and open the rows behind it.
 
-WHAT IT REPORTS
+SEE WHAT CHANGED
 
-• Blended report — Search Console, GA4 and CallRail describing one slice of
-  traffic at a time, with period-over-period comparison and a daily trend. Every
-  source agrees on which slice that is: each segment defines itself twice, once
-  for the GA4 channel group and once for the CallRail call source, so sessions,
-  key events and calls always describe the same audience.
+• Put search clicks, website visits and phone calls side by side in one report.
+• Find the search terms and pages that gained or lost the most clicks in Google Search Console.
+• Follow visits, key events and conversion rate in Google Analytics.
+• Check spend, conversions and search terms in Google Ads.
+• Compare product performance and prices in Merchant Center.
 
-• Search Console — clicks, impressions, CTR and average position by query, page,
-  country and device, plus URL inspection: coverage state, canonical, last crawl
-  and robots status for any page.
+LOOK AFTER YOUR LISTINGS AND CALLS
 
-• Google Analytics 4 — 30 dimensions and 18 metrics against the Analytics Data
-  API, key events, and CSV export.
+• See how people find your Google Business Profile, for one location or many.
+• Read reviews, then write replies and posts. Nothing is published until you preview it and confirm.
+• See which marketing source brought in each CallRail call, and play the recording without leaving the extension. It keeps playing after you close the popup.
 
-• Google Ads — campaign, ad group, keyword, search term, asset and conversion
-  reporting through the Google Ads API, with account timezone and currency,
-  totals, trends, comparisons and CSV export.
+CHECK THE PAGE YOU ARE ON
 
-• Google Business Profile — visibility, website clicks, call clicks and
-  direction requests across one location or a whole portfolio; month-by-month
-  search keywords; review triage with reply drafting; and a content inventory of
-  posts and photos.
+• Find problems with titles, descriptions, headings, links and images. No sign-in needed.
+• Read a page's structured data as simple cards instead of code. No sign-in needed.
+• Ask Google whether a page on your own site is indexed, and when it was last crawled.
 
-• Merchant Center — product performance and status, price competitiveness,
-  price insights, best sellers and competitive visibility.
+WORK WITH SEVERAL CLIENTS
 
-• CallRail — call volume, call sources, individual records and transcripts, and
-  call recordings you can play without leaving the report.
+Save each client's website, analytics, call tracking and business locations once, then switch between clients from one menu.
 
-• On-page audit — title, meta description, headings, links and images for the
-  page you are looking at. No API and no sign-in needed.
+NUMBERS YOU CAN TRUST
 
-• Structured data — JSON-LD, Microdata and RDFa on the current page, rendered as
-  readable cards rather than raw markup.
+If some data fails to load, the report says so above the totals. Missing days are shown as gaps, not zeros.
 
-BUILT FOR PEOPLE RUNNING SEVERAL CLIENTS
+YOUR DATA STAYS YOURS
 
-Save a client once and the extension remembers which Search Console property,
-GA4 property, CallRail company and Business Profile locations belong to them.
-Switching client switches every panel at once. Mappings are scoped to the Google
-identity that saved them, so one browser profile can hold several accounts
-without their data mixing.
+There is no developer server, no tracking and no advertising. Your browser talks directly to Google and CallRail. Your CallRail key is forgotten when you close Chrome, and signing out clears your saved Google reports.
 
-HONEST NUMBERS
+WHAT YOU NEED
 
-The reports are built to be defensible in front of a client:
-
-• Partial data is labelled partial. If three of six locations fail to load, you
-  are told so above the totals, and the totals are never presented as a complete
-  portfolio figure.
-• Missing days are gaps, not zeros.
-• Privacy-thresholded keyword counts stay as "<5" and are never substituted into
-  an exact total.
-• A percentage change with no baseline says so instead of showing infinity.
-• Impressions are labelled as the sum of platform and device metrics, not as
-  unique people.
-• Call clicks are described as button clicks, not as answered calls or leads.
-
-WHERE YOUR DATA GOES
-
-Nowhere. There is no developer server, no analytics, no error reporting and no
-advertising code. Google tokens are handled by Chrome's identity service or kept
-locally; your CallRail API key is held for the browser session only. Report
-content lives in the open interface and is cleared when you sign out or switch
-accounts.
-
-REQUIREMENTS
-
-• A Google account with access to the properties you want to report on.
-• For Google Ads, Merchant Center and Business Profile, the Google Cloud project
-  behind the sign-in needs those APIs enabled and the relevant access approved.
-• CallRail is optional and needs an API key from your own CallRail account.
+• For the Google reports, a Google account that already has access to the websites, ad accounts or listings you want to see.
+• For call reports, a CallRail account and its API key. This is optional.
+• For the page checks, nothing at all.
 
 Designed and built by Jayant.
 
